@@ -1382,7 +1382,11 @@ impl OhosPlatform {
             self.prepare_quit();
         }
         match event {
-            Event::SurfaceCreate => launch.set_surface_ready(true),
+            Event::SurfaceCreate => {
+                launch.set_surface_ready(true);
+                self.dispatcher.begin_main_turn();
+                self.dispatcher.wake_main_thread();
+            }
             Event::SurfaceDestroy | Event::WindowDestroy => launch.set_surface_ready(false),
             _ => {}
         }
@@ -1459,7 +1463,7 @@ impl OhosPlatform {
         // before routing this event to windows: the callback can create those windows.
         let mut launched = false;
         if let Some(result) = self.gpu_context.get() {
-            if let Some(callback) = launch.take_callback(true) {
+            if let Some(callback) = launch.take_callback(self.file_access.ready()) {
                 match result {
                     Ok(_) => {
                         callback();
@@ -1910,6 +1914,18 @@ impl Platform for OhosPlatform {
         let platform = self.clone();
         let mut launch = LaunchState::new(on_finish_launching);
         if let Some(app) = self.app.borrow().clone() {
+            if !self.file_access.ready() {
+                let file_access = self.file_access.clone();
+                let dispatcher = self.dispatcher.clone();
+                self.background_executor
+                    .spawn(async move {
+                        if let Err(error) = file_access.restore() {
+                            warn!("Failed to restore OHOS file access: {error:#}");
+                        }
+                        dispatcher.wake_main_thread();
+                    })
+                    .detach();
+            }
             app.run_loop(move |event: Event| {
                 platform.handle_ohos_event(&event, &mut launch);
             });

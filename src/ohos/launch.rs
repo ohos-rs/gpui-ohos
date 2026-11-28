@@ -19,8 +19,8 @@ impl LaunchState {
         self.callback.take();
     }
 
-    pub(crate) fn take_callback(&mut self, gpu_ready: bool) -> Option<Box<dyn FnOnce()>> {
-        if self.surface_ready && gpu_ready {
+    pub(crate) fn take_callback(&mut self, platform_ready: bool) -> Option<Box<dyn FnOnce()>> {
+        if self.surface_ready && platform_ready {
             self.callback.take()
         } else {
             None
