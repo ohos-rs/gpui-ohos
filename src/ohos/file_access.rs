@@ -8,8 +8,6 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use super::presentation::Presentation;
-
 const READ: u32 = 1;
 const READ_WRITE: u32 = 3;
 const MAX_GRANTS: usize = 256;
@@ -17,10 +15,18 @@ const BATCH_SIZE: usize = 64;
 const MAX_URI_BYTES: usize = 4096;
 const MAX_HISTORY_BYTES: u64 = 2 * 1024 * 1024;
 
+struct ReadyGuard<'a>(&'a AtomicBool);
+
+impl Drop for ReadyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 pub(crate) struct FileAccess {
     enabled: bool,
     path: Option<PathBuf>,
-    presented: AtomicBool,
+    ready: AtomicBool,
     state: Mutex<FileAccessState>,
 }
 
@@ -70,22 +76,25 @@ impl FileAccess {
             path: base_path
                 .filter(|path| !path.is_empty())
                 .map(|path| PathBuf::from(path).join("gpui-ohos-file-access.json")),
-            presented: AtomicBool::new(false),
+            ready: AtomicBool::new(!enabled),
             state: Mutex::new(FileAccessState::default()),
         }
     }
 
-    /// Only the first successful presentation schedules work; never lock on the render thread.
-    pub(crate) fn on_presentation(&self, presentation: Presentation) -> bool {
-        self.enabled
-            && presentation == Presentation::Presented
-            && !self.presented.swap(true, Ordering::AcqRel)
+    pub(crate) fn ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn mark_ready(&self) {
+        self.ready.store(true, Ordering::Release);
     }
 
     pub(crate) fn restore(&self) -> Result<()> {
-        if !self.enabled || !self.presented.load(Ordering::Acquire) {
+        if !self.enabled {
+            self.mark_ready();
             return Ok(());
         }
+        let _ready = ReadyGuard(&self.ready);
         self.process(&mut self.state.lock(), Vec::new())
     }
 
@@ -93,6 +102,7 @@ impl FileAccess {
         if !self.enabled {
             return Ok(());
         }
+        let _ready = ReadyGuard(&self.ready);
         let mut state = self.state.lock();
         let mut failures = Vec::new();
         for uri in uris {
@@ -113,11 +123,7 @@ impl FileAccess {
                 .and_modify(|previous| *previous |= mode)
                 .or_insert(mode);
         }
-        if self.presented.load(Ordering::Acquire) {
-            self.process(&mut state, failures)
-        } else {
-            report(failures)
-        }
+        self.process(&mut state, failures)
     }
 
     fn process(&self, state: &mut FileAccessState, mut failures: Vec<String>) -> Result<()> {

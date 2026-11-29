@@ -5,7 +5,9 @@ pub struct PlatformOptions {
     /// Retain picker, open-URI and accepted drop grants across application restarts.
     ///
     /// Disabled by default. Requires `ohos.permission.FILE_ACCESS_PERSIST`.
-    /// Restoration starts in the background after the first presented GPUI frame.
+    /// GPUI starts restoring saved grants in the background during platform
+    /// initialization and waits briefly (bounded) before invoking the launch
+    /// callback, logging errors and letting startup continue.
     pub persist_file_access: bool,
 }
 

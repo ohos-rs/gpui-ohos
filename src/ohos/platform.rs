@@ -7,6 +7,7 @@ use std::{
     rc::{Rc, Weak},
     sync::atomic::{AtomicUsize, Ordering},
     sync::{Arc, Mutex, OnceLock},
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result};
@@ -68,6 +69,16 @@ use super::{
     wgpu_context::WgpuContext,
     window::{OhosWindow, OhosWindowContext},
 };
+
+const FILE_ACCESS_LAUNCH_TIMEOUT: Duration = Duration::from_secs(2);
+
+struct WakeGuard<'a>(&'a OhosDispatcher);
+
+impl Drop for WakeGuard<'_> {
+    fn drop(&mut self) {
+        self.0.wake_main_thread();
+    }
+}
 
 type OpenUrlsCallback = Rc<RefCell<Option<Box<dyn FnMut(Vec<String>)>>>>;
 type LifecycleCallback = Rc<RefCell<Option<Box<dyn FnMut(AppLifecyclePhase)>>>>;
@@ -540,6 +551,46 @@ impl OhosPlatform {
             menu_open_events,
         };
         platform.set_app(app);
+        if !platform.file_access.ready() {
+            let restore_access = platform.file_access.clone();
+            let restore_dispatcher = platform.dispatcher.clone();
+            platform
+                .background_executor
+                .spawn(async move {
+                    let _wake = WakeGuard(&restore_dispatcher);
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        restore_access.restore()
+                    })) {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            warn!("Failed to restore OHOS file access: {error:#}");
+                        }
+                        Err(_) => {
+                            restore_access.mark_ready();
+                            log::error!("OHOS file access restoration panicked");
+                        }
+                    }
+                })
+                .detach();
+
+            let timeout_access = platform.file_access.clone();
+            let timeout_dispatcher = platform.dispatcher.clone();
+            let timer_executor = platform.background_executor.clone();
+            platform
+                .background_executor
+                .spawn(async move {
+                    timer_executor.timer(FILE_ACCESS_LAUNCH_TIMEOUT).await;
+                    if !timeout_access.ready() {
+                        warn!(
+                            "OHOS file access restoration exceeded {}s startup wait; continuing startup while restoration completes in background",
+                            FILE_ACCESS_LAUNCH_TIMEOUT.as_secs()
+                        );
+                        timeout_access.mark_ready();
+                        timeout_dispatcher.wake_main_thread();
+                    }
+                })
+                .detach();
+        }
         if let Some(app) = platform.app.borrow().clone() {
             platform
                 .background_executor
@@ -1460,19 +1511,21 @@ impl OhosPlatform {
         self.dispatch_system_state_events();
         self.dispatch_notification_responses();
 
-        // Surface creation and GPU initialization can finish in either order. Start
-        // before routing this event to windows: the callback can create those windows.
+        // Surface creation, GPU initialization, and file access restoration can finish
+        // in any order. Start before routing this event to windows: the callback can
+        // create those windows.
         let mut launched = false;
-        if let Some(result) = self.gpu_context.get() {
-            if let Some(callback) = launch.take_callback(true) {
-                match result {
-                    Ok(_) => {
-                        callback();
-                        launched = true;
-                    }
-                    Err(error) => self.report_gpu_initialization_failure(error),
+        match self.gpu_context.get() {
+            Some(Ok(_)) => {
+                if let Some(callback) = launch.take_callback(self.file_access.ready()) {
+                    callback();
+                    launched = true;
                 }
             }
+            Some(Err(error)) if launch.take_callback(true).is_some() => {
+                self.report_gpu_initialization_failure(error);
+            }
+            Some(Err(_)) | None => {}
         }
         if launched {
             if let Some(app) = self.app.borrow().as_ref() {
