@@ -26,7 +26,9 @@ use openharmony_ability::{
         TouchEvent as OhosTouchEvent, TouchEventData, TouchPointData, TouchPointTool,
     },
 };
-use openharmony_ability_plugin_menu::{MenuClient, MenuCommandItem, MenuPopupCommandsRequest};
+use openharmony_ability_plugin_menu::{
+    MenuClient, MenuCommandItem, MenuPopupCommandsRequest, MenuPopupMenubarRequest,
+};
 use openharmony_ability_plugin_window::{
     WindowClient, WindowCloseSubscription, WindowMoveSubscription, on_window_close_requested,
 };
@@ -121,6 +123,7 @@ pub(crate) struct OhosWindow {
     active: Cell<bool>,
     activation_pending: Cell<bool>,
     activation_generation: Cell<u64>,
+    pending_native_prompts: Cell<usize>,
     hovered: Cell<bool>,
     visibility: Cell<WindowVisibility>,
     show_on_creation: bool,
@@ -361,10 +364,27 @@ impl OhosWindow {
                     window
                         .foreground_executor
                         .spawn(async move {
+                            if weak_window.upgrade().is_none_or(|window| {
+                                let window = window.borrow();
+                                window.closed.get()
+                                    || window.released.get()
+                                    || window.window_id != window_id
+                            }) {
+                                return;
+                            }
                             if let Err(error) = client.show_window(window_id).await {
                                 warn!(
                                     "Failed to show OHOS window {window_id} after vetoed close: {error}"
                                 );
+                                return;
+                            }
+                            if weak_window.upgrade().is_none_or(|window| {
+                                let window = window.borrow();
+                                window.closed.get()
+                                    || window.released.get()
+                                    || window.window_id != window_id
+                            }) {
+                                return;
                             }
                             if let Err(error) = client.focus_window(window_id).await {
                                 warn!(
@@ -399,7 +419,11 @@ impl OhosWindow {
     }
 
     fn focus_native_surface(&self) {
-        if !self.active.get() || !self.surface_available.get() {
+        // Window activation can arrive while an ArkUI confirmation owns focus.
+        if !self.active.get()
+            || !self.surface_available.get()
+            || self.pending_native_prompts.get() > 0
+        {
             return;
         }
         let app = self.app.borrow().clone();
@@ -729,6 +753,7 @@ impl OhosWindow {
             active: Cell::new(window_id == 0),
             activation_pending: Cell::new(false),
             activation_generation: Cell::new(0),
+            pending_native_prompts: Cell::new(0),
             hovered: Cell::new(false),
             show_on_creation: params.show,
             visibility: Cell::new(if params.show {
@@ -1367,7 +1392,11 @@ impl OhosWindow {
     }
 
     fn restore_text_input(&self) {
-        if !self.active.get() || !self.input_ready.get() || !self.surface_focused.get() {
+        if !self.active.get()
+            || !self.input_ready.get()
+            || !self.surface_focused.get()
+            || self.pending_native_prompts.get() > 0
+        {
             return;
         }
         let handler = self.input_handler.borrow_mut().take();
@@ -4131,6 +4160,10 @@ impl PlatformWindow for OhosWindowHandle {
         self.with_window(|window| window.request_decorations(decorations))
     }
 
+    fn show_app_menu(&self, position: Point<Pixels>, menu_name: Option<&str>) -> bool {
+        self.with_window(|window| window.show_app_menu(position, menu_name))
+    }
+
     fn show_window_menu(&self, position: Point<Pixels>) {
         self.with_window(|window| window.show_window_menu(position))
     }
@@ -4312,13 +4345,21 @@ impl PlatformWindow for OhosWindow {
             .window_index
             .upgrade()
             .and_then(|index| index.borrow().get(&self.window_id).cloned());
+        self.pending_native_prompts
+            .set(self.pending_native_prompts.get() + 1);
         self.foreground_executor
             .spawn(async move {
                 let result = client.show_prompt(request).await;
                 if let Some(window) = window.as_ref().and_then(Weak::upgrade) {
                     let window = window.borrow();
+                    window
+                        .pending_native_prompts
+                        .set(window.pending_native_prompts.get() - 1);
                     if !window.closed.get() && !window.released.get() {
                         window.focus_native_surface();
+                        // ArkUI may restore node focus before resolving the prompt.
+                        // That focus event could not reattach input while it was pending.
+                        window.restore_text_input();
                     }
                 }
                 match result {
@@ -4845,6 +4886,35 @@ impl PlatformWindow for OhosWindow {
                 }
             })
             .detach();
+    }
+
+    fn show_app_menu(&self, position: Point<Pixels>, menu_name: Option<&str>) -> bool {
+        if !self.native_menus {
+            return false;
+        }
+        let Some(app) = self.app.borrow().clone() else {
+            return false;
+        };
+        let request = MenuPopupMenubarRequest {
+            window_id: if self.window_id == 0 {
+                "main".into()
+            } else {
+                self.window_id.to_string()
+            },
+            menu_name: menu_name.map(str::to_owned),
+            x: f32::from(position.x) as f64,
+            y: f32::from(position.y) as f64,
+            restore_focus_id: self.native_menu_focus_id(),
+        };
+        self.foreground_executor
+            .spawn(async move {
+                let result = async { MenuClient::new(&app)?.popup_menubar(request).await }.await;
+                if let Err(error) = result {
+                    warn!("Failed to open OHOS application menu: {error}");
+                }
+            })
+            .detach();
+        true
     }
 
     fn show_window_menu(&self, position: Point<Pixels>) {
