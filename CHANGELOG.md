@@ -62,6 +62,8 @@
   initialization before invoking the launch callback (bounded by a 2s startup
   wait), process new grants immediately before the first frame, and never block
   GPU initialization failure reporting on file grant restoration.
+- Keep confirmed file grants when FileShare reports individual failures in a
+  persistence batch, so approved folders stay available after restart.
 
 - Restore the pre-pointer-scroll native wheel and touchpad signs. Discrete
   wheels continue to use GPUI line units with the system scroll-step coefficient;

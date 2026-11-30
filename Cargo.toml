@@ -30,7 +30,7 @@ ohos-accessibility-binding = "0.2.0"
 ohos-asset-binding = "0.1.6"
 ohos-device-binding = "0.1.0"
 ohos-fileuri-binding = "0.2.4"
-ohos-fileshare-binding = "0.2.4"
+ohos-fileshare-binding = "0.3.0"
 ohos-init-binding = "0.1.4"
 ohos-resource-manager-binding = "0.3.6"
 ohos-vsync-binding = { version = "0.3.2", default-features = false, features = ["api-20"] }
