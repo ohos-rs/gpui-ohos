@@ -18,6 +18,7 @@ mod launch;
 mod mouse_buttons;
 #[cfg(feature = "native-vsync")]
 mod native_frames;
+#[cfg(feature = "fast")]
 mod path_targets;
 mod platform;
 mod platform_options;

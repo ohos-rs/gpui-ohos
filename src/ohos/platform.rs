@@ -2457,20 +2457,18 @@ impl Platform for OhosPlatform {
             .detach();
     }
 
-    fn dismiss_system_notification(&self, tag: &str) {
+    fn dismiss_system_notification(&self, tag: &str) -> Task<()> {
         let Some(app) = self.app.borrow().clone() else {
-            return;
+            return Task::ready(());
         };
         let tag = tag.to_owned();
-        self.background_executor
-            .spawn(async move {
-                match async { NotificationClient::new(&app)?.dismiss(tag).await }.await {
-                    Ok(true) => log::info!("OHOS notification dismissed"),
-                    Ok(false) => warn!("OHOS notification dismissal was not accepted"),
-                    Err(error) => warn!("Failed to dismiss OHOS notification: {error}"),
-                }
-            })
-            .detach();
+        self.background_executor.spawn(async move {
+            match async { NotificationClient::new(&app)?.dismiss(tag).await }.await {
+                Ok(true) => log::info!("OHOS notification dismissed"),
+                Ok(false) => warn!("OHOS notification dismissal was not accepted"),
+                Err(error) => warn!("Failed to dismiss OHOS notification: {error}"),
+            }
+        })
     }
 
     fn on_system_notification_response(
