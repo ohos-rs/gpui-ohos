@@ -52,11 +52,16 @@
   `try_current_platform` with `PlatformOptions::persist_file_access = true` and
   declare `ohos.permission.FILE_ACCESS_PERSIST`. Struct literals for
   `PlatformOptions` need the new field or `..Default::default()`.
-- Restoration starts after the first successfully presented GPUI frame, without
-  delaying GPU initialization or the launch callback. Restored workspace I/O must
-  tolerate startup before grants are activated.
+- Restoration starts in the background during platform initialization in
+  parallel with GPU setup and waits briefly (bounded) before invoking the launch
+  callback, logging errors or timeouts so startup still continues.
 
 ### Fixed
+
+- Restore persistent file grants in the background during platform
+  initialization before invoking the launch callback (bounded by a 2s startup
+  wait), process new grants immediately before the first frame, and never block
+  GPU initialization failure reporting on file grant restoration.
 
 - Restore the pre-pointer-scroll native wheel and touchpad signs. Discrete
   wheels continue to use GPUI line units with the system scroll-step coefficient;
