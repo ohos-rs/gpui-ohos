@@ -1,5 +1,8 @@
 use anyhow::{Context as _, Result};
-use ohos_fileshare_binding::PolicyInfo;
+use ohos_fileshare_binding::{
+    FileShareError, PolicyInfo, activate_permission, check_persistent_permission,
+    persist_permission,
+};
 use parking_lot::Mutex;
 use std::{
     collections::BTreeMap,
@@ -36,37 +39,6 @@ struct FileAccessState {
     pending: BTreeMap<String, u32>,
     restored: bool,
     dirty: bool,
-}
-
-struct PolicyFailure {
-    uri: String,
-    message: String,
-}
-
-fn persist_batch(policies: &[PolicyInfo]) -> Result<Vec<PolicyFailure>> {
-    Ok(ohos_fileshare_binding::persist_permission(policies)?
-        .into_iter()
-        .map(|error| PolicyFailure {
-            message: format!("{error:?}"),
-            uri: error.uri,
-        })
-        .collect())
-}
-
-fn check_batch(policies: &[PolicyInfo]) -> Result<Vec<bool>> {
-    Ok(ohos_fileshare_binding::check_persistent_permission(
-        policies,
-    )?)
-}
-
-fn activate_batch(policies: &[PolicyInfo]) -> Result<Vec<PolicyFailure>> {
-    Ok(ohos_fileshare_binding::activate_permission(policies)?
-        .into_iter()
-        .map(|error| PolicyFailure {
-            message: format!("{error:?}"),
-            uri: error.uri,
-        })
-        .collect())
 }
 
 impl FileAccess {
@@ -149,7 +121,13 @@ impl FileAccess {
                 operation_mode,
             });
         }
-        let mut retained = apply_batches("persist", &requests, &mut failures, persist_batch);
+        let mut retained = persist_batches(
+            "persist",
+            &requests,
+            &mut failures,
+            persist_permission,
+            check_persistent_permission,
+        );
         // Save dialogs may return providers that grant only reading.
         let read_fallbacks = requests
             .iter()
@@ -162,19 +140,19 @@ impl FileAccess {
                 operation_mode: READ,
             })
             .collect::<Vec<_>>();
-        retained.extend(apply_batches(
+        retained.extend(persist_batches(
             "persist read-only",
             &read_fallbacks,
             &mut failures,
-            persist_batch,
+            persist_permission,
+            check_persistent_permission,
         ));
         for policy in &retained {
             let mode = policies.get(&policy.uri).copied().unwrap_or(0) | policy.operation_mode;
             let previous = policies.insert(policy.uri.clone(), mode);
             state.dirty |= previous != Some(mode);
         }
-        let activated = apply_batches("activate", &retained, &mut failures, activate_batch);
-        state.restored &= activated.len() == retained.len();
+        state.restored &= activate_batches("activate", &retained, &mut failures);
         if let Err(error) = self.save_state(state) {
             failures.push(format!("Cannot save file access history: {error:#}"));
         }
@@ -199,7 +177,7 @@ impl FileAccess {
         for _ in 0..2 {
             let mut fallback = Vec::new();
             for batch in to_check.chunks(BATCH_SIZE) {
-                match check_batch(batch) {
+                match check_persistent_permission(batch) {
                     Ok(results) if results.len() == batch.len() => {
                         for (policy, granted) in batch.iter().zip(results) {
                             if granted {
@@ -227,7 +205,7 @@ impl FileAccess {
             }
             to_check = fallback;
         }
-        apply_batches("restore", &active, failures, activate_batch);
+        activate_batches("restore", &active, failures);
         state.restored = failures.len() == initial_failures;
     }
 
@@ -310,40 +288,149 @@ fn report(failures: Vec<String>) -> Result<()> {
     Ok(())
 }
 
-fn apply_batches(
+fn persist_batches(
     operation: &str,
     policies: &[PolicyInfo],
     failures: &mut Vec<String>,
-    call: impl Fn(&[PolicyInfo]) -> Result<Vec<PolicyFailure>>,
+    persist: impl Fn(&[PolicyInfo]) -> Result<(), FileShareError>,
+    check: impl Fn(&[PolicyInfo]) -> Result<Vec<bool>, FileShareError>,
 ) -> Vec<PolicyInfo> {
     let mut successful = Vec::new();
     for batch in policies.chunks(BATCH_SIZE) {
-        match call(batch) {
-            Ok(errors) => {
-                if errors
-                    .iter()
-                    .any(|error| !batch.iter().any(|policy| policy.uri == error.uri))
-                {
-                    failures.push(format!(
-                        "Invalid file permission {operation} failure response"
-                    ));
+        match persist(batch) {
+            Ok(()) => successful.extend_from_slice(batch),
+            Err(error) => {
+                failures.push(format!("Cannot {operation} file grants: {error}"));
+                if error.policy_errors().is_empty() {
                     continue;
                 }
-                successful.extend(
-                    batch
-                        .iter()
-                        .filter(|policy| !errors.iter().any(|error| error.uri == policy.uri))
-                        .cloned(),
-                );
-                for error in errors {
-                    failures.push(format!(
-                        "Cannot {operation} {}: {}",
-                        error.uri, error.message
-                    ));
+                match check(batch) {
+                    Ok(results) if results.len() == batch.len() => successful.extend(
+                        batch
+                            .iter()
+                            .zip(results)
+                            .filter(|(_, granted)| *granted)
+                            .map(|(policy, _)| policy.clone()),
+                    ),
+                    Ok(results) => failures.push(format!(
+                        "File permission query returned {} results for {} policies",
+                        results.len(),
+                        batch.len()
+                    )),
+                    Err(error) => failures.push(format!("Cannot check file grants: {error}")),
                 }
             }
-            Err(error) => failures.push(format!("Cannot {operation} file grants: {error:#}")),
         }
     }
     successful
+}
+
+fn activate_batches(operation: &str, policies: &[PolicyInfo], failures: &mut Vec<String>) -> bool {
+    let initial_failures = failures.len();
+    for batch in policies.chunks(BATCH_SIZE) {
+        if let Err(error) = activate_permission(batch) {
+            failures.push(format!("Cannot {operation} file grants: {error}"));
+        }
+    }
+    failures.len() == initial_failures
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ohos_fileshare_binding::{PolicyErrorCode, PolicyErrorResult};
+
+    fn policy(uri: &str) -> PolicyInfo {
+        PolicyInfo {
+            uri: uri.into(),
+            operation_mode: READ,
+        }
+    }
+
+    fn partial_failure(uri: &str) -> FileShareError {
+        FileShareError::OperationNotPermitted(vec![PolicyErrorResult {
+            uri: uri.to_string(),
+            code: PolicyErrorCode::PersistenceForbidden,
+            message: String::new(),
+        }])
+    }
+
+    #[test]
+    fn successful_batch_does_not_query_grants_again() {
+        let policies = [policy("file://docs/allowed"), policy("file://docs/denied")];
+        let mut failures = Vec::new();
+
+        assert_eq!(
+            persist_batches(
+                "persist",
+                &policies,
+                &mut failures,
+                |_| Ok(()),
+                |_| { unreachable!() }
+            ),
+            policies
+        );
+        assert!(failures.is_empty());
+    }
+
+    #[test]
+    fn partial_failure_retains_only_confirmed_grants() {
+        let policies = [
+            policy("file://docs/allowed"),
+            policy("file://docs/denied"),
+            policy("file://docs/unreported"),
+        ];
+        for uri in ["/storage/denied", ""] {
+            let mut failures = Vec::new();
+            let retained = persist_batches(
+                "persist",
+                &policies,
+                &mut failures,
+                |_| Err(partial_failure(uri)),
+                |batch| {
+                    assert_eq!(batch, policies);
+                    Ok(vec![true, false, false])
+                },
+            );
+            assert_eq!(retained, policies[..1]);
+            assert_eq!(failures.len(), 1);
+        }
+    }
+
+    #[test]
+    fn batch_failure_without_details_does_not_query_grants() {
+        let policies = [policy("file://docs/allowed")];
+        for error in [
+            FileShareError::OperationNotPermitted(Vec::new()),
+            FileShareError::PermissionError,
+        ] {
+            let mut failures = Vec::new();
+            let retained = persist_batches(
+                "persist",
+                &policies,
+                &mut failures,
+                |_| Err(error.clone()),
+                |_| unreachable!(),
+            );
+            assert!(retained.is_empty());
+            assert_eq!(failures.len(), 1);
+        }
+    }
+
+    #[test]
+    fn partial_failure_retains_nothing_if_confirmation_fails() {
+        let policies = [policy("file://docs/allowed"), policy("file://docs/denied")];
+        for confirmation in [Ok(vec![true]), Err(FileShareError::PermissionError)] {
+            let mut failures = Vec::new();
+            let retained = persist_batches(
+                "persist",
+                &policies,
+                &mut failures,
+                |_| Err(partial_failure("/storage/denied")),
+                |_| confirmation.clone(),
+            );
+            assert!(retained.is_empty());
+            assert_eq!(failures.len(), 2);
+        }
+    }
 }
