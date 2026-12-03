@@ -8,10 +8,8 @@ publish = false
 [workspace]
 
 [features]
-default = ["fast", "vulkan"]
+default = ["fast"]
 fast = []
-gles = ["wgpu/gles"]
-vulkan = ["wgpu/vulkan"]
 
 [dependencies]
 anyhow = "1"
@@ -25,7 +23,7 @@ profiling = "1"
 raw-window-handle = "0.6"
 rustc-hash = "2"
 smol = "2"
-wgpu = { version = "=30.0.1", default-features = false, features = ["std", "metal", "wgsl"] }
+wgpu = { version = "=30.0.2", default-features = false, features = ["std", "metal", "vulkan", "wgsl"] }
 
 [profile.dev]
 debug = 0

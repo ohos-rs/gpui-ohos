@@ -100,6 +100,7 @@ pub(crate) struct OhosPlatform {
     other_displays: Rc<RefCell<Vec<OhosDisplay>>>,
     displays_changed: PlatformEventCallback,
     main_receiver: Rc<RefCell<PriorityQueueReceiver<RunnableVariant>>>,
+    gpu_instance: Arc<OnceLock<Result<wgpu::Instance, String>>>,
     gpu_context: Arc<OnceLock<Result<Arc<WgpuContext>, String>>>,
     windows: Rc<RefCell<Vec<Weak<RefCell<OhosWindow>>>>>,
     window_index: Rc<RefCell<FxHashMap<i64, Weak<RefCell<OhosWindow>>>>>,
@@ -457,21 +458,19 @@ impl OhosPlatform {
             app.base_path(),
             options.persist_file_access,
         ));
-        let gpu_context = Arc::new(OnceLock::new());
-        // EGL initialization can block in the emulator driver for several seconds.
-        // WGPU owns this context and releases its thread binding between operations;
-        // only native-window attachment and presentation need to stay on the UI thread.
+        let gpu_instance = Arc::new(OnceLock::new());
+        // EGL/Vulkan instance initialization can block in the emulator driver for several seconds.
+        // Adapter selection runs on the UI thread once the native window is ready so it can verify
+        // `is_surface_supported` against a real OHNativeWindow probe surface.
         drop(
             std::thread::Builder::new()
                 .name("OhosGpuInit".into())
                 .spawn({
-                    let gpu_context = gpu_context.clone();
+                    let gpu_instance = gpu_instance.clone();
                     let dispatcher = dispatcher.clone();
                     move || {
-                        let result = match std::panic::catch_unwind(WgpuContext::new) {
-                            Ok(result) => {
-                                result.map(Arc::new).map_err(|error| format!("{error:#}"))
-                            }
+                        let result = match std::panic::catch_unwind(WgpuContext::create_instance) {
+                            Ok(instance) => Ok(instance),
                             Err(panic) => {
                                 let message = panic
                                     .downcast_ref::<String>()
@@ -481,13 +480,14 @@ impl OhosPlatform {
                                 Err(message.to_owned())
                             }
                         };
-                        if gpu_context.set(result).is_err() {
-                            log::error!("OHOS GPU initialization completed more than once");
+                        if gpu_instance.set(result).is_err() {
+                            log::error!("OHOS GPU instance initialization completed more than once");
                         }
                         dispatcher.wake_main_thread();
                     }
                 })?,
         );
+        let gpu_context = Arc::new(OnceLock::new());
 
         let app_slot = Rc::new(RefCell::new(None));
         let form_factor = super::device::DeviceFormFactor::detect();
@@ -508,6 +508,7 @@ impl OhosPlatform {
             other_displays: Rc::new(RefCell::new(Vec::new())),
             displays_changed: Rc::new(RefCell::new(None)),
             main_receiver: Rc::new(RefCell::new(main_receiver)),
+            gpu_instance,
             gpu_context,
             windows: Rc::new(RefCell::new(Vec::new())),
             window_index: Rc::new(RefCell::new(FxHashMap::default())),
@@ -1352,6 +1353,60 @@ impl OhosPlatform {
         *self.open_urls.borrow_mut() = Some(callback);
     }
 
+    fn ensure_gpu_context_initialized(&self) {
+        if self.gpu_context.get().is_some() {
+            return;
+        }
+        let Some(instance_result) = self.gpu_instance.get() else {
+            return;
+        };
+        let instance = match instance_result {
+            Ok(instance) => instance.clone(),
+            Err(error) => {
+                let _ = self.gpu_context.set(Err(error.clone()));
+                return;
+            }
+        };
+        let app = self.app.borrow();
+        let Some(native_window) = app.as_ref().and_then(|app| app.native_window_for(0)) else {
+            return;
+        };
+        let Some(raw_window_handle) = native_window.raw_window_handle() else {
+            return;
+        };
+
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let target = wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: Some(raw_window_handle::DisplayHandle::ohos().as_raw()),
+                raw_window_handle,
+            };
+            // Safety: `native_window` stays alive on the UI thread for the duration of this
+            // closure, and `probe_surface` is dropped before returning.
+            let probe_surface = unsafe {
+                instance
+                    .create_surface_unsafe(target)
+                    .map_err(|e| anyhow::anyhow!("Failed to create probe surface: {e}"))?
+            };
+            let context = WgpuContext::from_instance(instance, Some(&probe_surface))?;
+            drop(probe_surface);
+            Ok::<WgpuContext, anyhow::Error>(context)
+        })) {
+            Ok(result) => result.map(Arc::new).map_err(|error| format!("{error:#}")),
+            Err(panic) => {
+                let message = panic
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                    .unwrap_or("unknown GPU initialization panic");
+                Err(message.to_owned())
+            }
+        };
+        drop(app);
+        if self.gpu_context.set(result).is_err() {
+            log::error!("OHOS GPU initialization completed more than once");
+        }
+    }
+
     fn report_gpu_initialization_failure(&self, error: &str) {
         log::error!("Failed to initialize OHOS GPU: {error}");
         let Some(app) = self.app.borrow().clone() else {
@@ -1514,6 +1569,7 @@ impl OhosPlatform {
         // Surface creation, GPU initialization, and file access restoration can finish
         // in any order. Start before routing this event to windows: the callback can
         // create those windows.
+        self.ensure_gpu_context_initialized();
         let mut launched = false;
         match self.gpu_context.get() {
             Some(Ok(_)) => {
@@ -1887,6 +1943,7 @@ impl Clone for OhosPlatform {
             other_displays: self.other_displays.clone(),
             displays_changed: self.displays_changed.clone(),
             main_receiver: self.main_receiver.clone(),
+            gpu_instance: self.gpu_instance.clone(),
             gpu_context: self.gpu_context.clone(),
             windows: self.windows.clone(),
             window_index: self.window_index.clone(),

@@ -44,10 +44,10 @@ let application = gpui::Application::with_platform(
 
 ## Features
 
+Both Vulkan and OpenGL ES backends are compiled into `wgpu` by default; `wgpu` selects the backend automatically at runtime (aligned with upstream `gpui-wgpu`).
+
 | Cargo feature | Purpose |
 | --- | --- |
-| `gles` | OpenGL ES rendering (enabled by default). |
-| `vulkan` | Vulkan rendering. |
 | `fast` | Official `gpui-fast` core with scroll tiles and analytic rounded clipping; see [Fast rendering](docs/fast.md). |
 | `native-vsync` | Use NativeVSync frame callbacks instead of XComponent callbacks. |
 | `audio` | Opt-in owned-file audio playback (`NativeAudioService` / `AudioBridgePlugin`). |

@@ -1,6 +1,8 @@
 use super::{
-    path_targets::PathTargets, presentation::Presentation, wgpu_atlas::WgpuAtlas,
-    wgpu_context::WgpuContext,
+    path_targets::PathTargets,
+    presentation::Presentation,
+    wgpu_atlas::WgpuAtlas,
+    wgpu_context::{DeviceErrorState, WgpuContext},
 };
 #[cfg(feature = "fast")]
 #[path = "fast/mod.rs"]
@@ -72,6 +74,7 @@ struct PathRasterizationVertex {
 pub struct WgpuSurfaceConfig {
     pub size: Size<DevicePixels>,
     pub transparent: bool,
+    pub preferred_present_mode: Option<wgpu::PresentMode>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -122,8 +125,10 @@ struct SceneInstanceBindings {
 pub struct WgpuRenderer {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
-    surface: wgpu::Surface<'static>,
+    surface: Option<wgpu::Surface<'static>>,
     surface_config: wgpu::SurfaceConfiguration,
+    max_texture_size: u32,
+    device_errors: Arc<DeviceErrorState>,
     pipelines: Arc<WgpuPipelines>,
     bind_group_layouts: WgpuBindGroupLayouts,
     atlas: Arc<WgpuAtlas>,
@@ -155,17 +160,10 @@ pub struct WgpuRenderer {
 }
 
 impl WgpuRenderer {
-    /// Creates a new WgpuRenderer from raw window handles.
-    ///
-    /// # Safety
-    /// The caller must ensure that the window handle remains valid for the lifetime
-    /// of the returned renderer.
-    pub fn new<W: HasWindowHandle + HasDisplayHandle>(
-        context: &WgpuContext,
+    fn create_surface<W: HasWindowHandle + HasDisplayHandle>(
+        instance: &wgpu::Instance,
         window: &W,
-        config: WgpuSurfaceConfig,
-        existing_atlas: Option<Arc<WgpuAtlas>>,
-    ) -> anyhow::Result<Self> {
+    ) -> anyhow::Result<wgpu::Surface<'static>> {
         let window_handle = window
             .window_handle()
             .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
@@ -178,26 +176,31 @@ impl WgpuRenderer {
             raw_window_handle: window_handle.as_raw(),
         };
 
-        // Safety: The caller guarantees that the window handle is valid for the
-        // lifetime of this renderer. In practice, the RawWindow struct is created
-        // from the native window handles and the surface is dropped before the window.
-        let surface = unsafe {
-            context
-                .instance
+        // Safety: The caller guarantees that the window handle remains valid until the
+        // surface is detached via `unconfigure_surface` or `destroy`.
+        unsafe {
+            instance
                 .create_surface_unsafe(target)
-                .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))?
-        };
+                .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))
+        }
+    }
 
-        let surface_caps = surface.get_capabilities(&context.adapter);
+    fn surface_configuration(
+        surface: &wgpu::Surface<'_>,
+        adapter: &wgpu::Adapter,
+        device: &wgpu::Device,
+        config: &WgpuSurfaceConfig,
+    ) -> anyhow::Result<wgpu::SurfaceConfiguration> {
+        let surface_caps = surface.get_capabilities(adapter);
         anyhow::ensure!(
             !surface_caps.formats.is_empty(),
             "Surface has no supported formats for adapter backend {:?}",
-            context.adapter.get_info().backend
+            adapter.get_info().backend
         );
         anyhow::ensure!(
             !surface_caps.alpha_modes.is_empty(),
             "Surface has no supported alpha modes for adapter backend {:?}",
-            context.adapter.get_info().backend
+            adapter.get_info().backend
         );
         // Prefer standard 8-bit non-sRGB formats that don't require special features.
         // Other formats like Rgba16Unorm require TEXTURE_FORMAT_16BIT_NORM which may
@@ -238,32 +241,71 @@ impl WgpuRenderer {
             opaque_alpha_mode
         };
 
-        let surface_config = wgpu::SurfaceConfiguration {
+        let max_texture_size = device.limits().max_texture_dimension_2d;
+        let requested_width = config.size.width.0.max(0) as u32;
+        let requested_height = config.size.height.0.max(0) as u32;
+        let clamped_width = requested_width.min(max_texture_size).max(1);
+        let clamped_height = requested_height.min(max_texture_size).max(1);
+
+        if requested_width > max_texture_size || requested_height > max_texture_size {
+            log::warn!(
+                "Requested surface size ({}, {}) exceeds maximum texture dimension {}. \
+                 Clamping to ({}, {}). Window content may not fill the entire window.",
+                requested_width,
+                requested_height,
+                max_texture_size,
+                clamped_width,
+                clamped_height
+            );
+        }
+
+        let present_mode = config
+            .preferred_present_mode
+            .filter(|mode| surface_caps.present_modes.contains(mode))
+            .unwrap_or(wgpu::PresentMode::Fifo);
+
+        Ok(wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
-            width: config.size.width.0 as u32,
-            height: config.size.height.0 as u32,
-            present_mode: wgpu::PresentMode::Fifo,
+            width: clamped_width,
+            height: clamped_height,
+            present_mode,
             desired_maximum_frame_latency: 2,
             alpha_mode,
             view_formats: vec![],
-        };
-        surface.configure(&context.device, &surface_config);
+        })
+    }
 
-        let device = Arc::clone(&context.device);
-        let queue = Arc::clone(&context.queue);
-        let dual_source_blending = context.supports_dual_source_blending();
+    fn configure_surface(
+        device: &wgpu::Device,
+        surface: &wgpu::Surface<'_>,
+        surface_config: &wgpu::SurfaceConfiguration,
+    ) -> anyhow::Result<()> {
+        let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        surface.configure(device, surface_config);
+        let oom_error = smol::block_on(oom_scope.pop());
+        let error = smol::block_on(validation_scope.pop()).or(oom_error);
+        if let Some(error) = error {
+            anyhow::bail!("surface configuration failed: {error}");
+        }
+        Ok(())
+    }
 
-        let rendering_params = RenderingParameters::new(&context.adapter, surface_format);
-        let bind_group_layouts = context
-            .render_layouts
-            .get_or_init(|| Self::create_bind_group_layouts(&device))
-            .clone();
+    fn get_or_create_pipelines(
+        context: &WgpuContext,
+        device: &wgpu::Device,
+        bind_group_layouts: &WgpuBindGroupLayouts,
+        surface_format: wgpu::TextureFormat,
+        alpha_mode: wgpu::CompositeAlphaMode,
+        path_sample_count: u32,
+        dual_source_blending: bool,
+    ) -> Arc<WgpuPipelines> {
         let key = PipelineKey {
             surface_format,
             alpha_mode,
-            path_sample_count: rendering_params.path_sample_count,
+            path_sample_count,
             dual_source_blending,
         };
         let shader = context.render_shader.get_or_init(|| {
@@ -281,17 +323,57 @@ impl WgpuRenderer {
                 },
             })
         });
-        let pipelines = context.render_pipelines.get_or_insert_with(key, || {
+        context.render_pipelines.get_or_insert_with(key, || {
             Self::create_pipelines(
-                &device,
+                device,
                 shader,
-                &bind_group_layouts,
+                bind_group_layouts,
                 surface_format,
                 alpha_mode,
-                rendering_params.path_sample_count,
+                path_sample_count,
                 dual_source_blending,
             )
-        });
+        })
+    }
+
+    /// Creates a new WgpuRenderer from raw window handles.
+    ///
+    /// # Safety
+    /// The caller must ensure that the window handle remains valid for the lifetime
+    /// of the returned renderer.
+    pub fn new<W: HasWindowHandle + HasDisplayHandle>(
+        context: &WgpuContext,
+        window: &W,
+        config: WgpuSurfaceConfig,
+        existing_atlas: Option<Arc<WgpuAtlas>>,
+    ) -> anyhow::Result<Self> {
+        let surface = Self::create_surface(&context.instance, window)?;
+        let surface_config =
+            Self::surface_configuration(&surface, &context.adapter, &context.device, &config)?;
+        Self::configure_surface(&context.device, &surface, &surface_config)?;
+
+        let surface_format = surface_config.format;
+        let alpha_mode = surface_config.alpha_mode;
+        let max_texture_size = context.device.limits().max_texture_dimension_2d;
+
+        let device = Arc::clone(&context.device);
+        let queue = Arc::clone(&context.queue);
+        let dual_source_blending = context.supports_dual_source_blending();
+
+        let rendering_params = RenderingParameters::new(&context.adapter, surface_format);
+        let bind_group_layouts = context
+            .render_layouts
+            .get_or_init(|| Self::create_bind_group_layouts(&device))
+            .clone();
+        let pipelines = Self::get_or_create_pipelines(
+            context,
+            &device,
+            &bind_group_layouts,
+            surface_format,
+            alpha_mode,
+            rendering_params.path_sample_count,
+            dual_source_blending,
+        );
 
         let (atlas, atlas_sampler) = if let Some(atlas) = existing_atlas {
             let (_, sampler) = atlas.render_resources();
@@ -308,6 +390,7 @@ impl WgpuRenderer {
                 Arc::clone(&queue),
                 bind_group_layouts.textures.clone(),
                 sampler.clone(),
+                context.color_texture_format(),
             ));
             (atlas, sampler)
         };
@@ -386,8 +469,10 @@ impl WgpuRenderer {
         let renderer = Self {
             device,
             queue,
-            surface,
+            surface: Some(surface),
             surface_config,
+            max_texture_size,
+            device_errors: Arc::clone(context.errors()),
             pipelines,
             bind_group_layouts,
             atlas,
@@ -1194,13 +1279,32 @@ impl WgpuRenderer {
     }
 
     pub fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
-        let width = size.width.0 as u32;
-        let height = size.height.0 as u32;
+        let requested_width = size.width.0.max(0) as u32;
+        let requested_height = size.height.0.max(0) as u32;
+        let width = requested_width.min(self.max_texture_size).max(1);
+        let height = requested_height.min(self.max_texture_size).max(1);
+
+        if requested_width > self.max_texture_size || requested_height > self.max_texture_size {
+            log::warn!(
+                "Requested drawable size ({}, {}) exceeds maximum texture dimension {}. Clamping to ({}, {}).",
+                requested_width,
+                requested_height,
+                self.max_texture_size,
+                width,
+                height
+            );
+        }
 
         if width != self.surface_config.width || height != self.surface_config.height {
-            self.surface_config.width = width.max(1);
-            self.surface_config.height = height.max(1);
-            self.surface.configure(&self.device, &self.surface_config);
+            self.surface_config.width = width;
+            self.surface_config.height = height;
+            if let Some(surface) = self.surface.as_ref() {
+                if let Err(error) =
+                    Self::configure_surface(&self.device, surface, &self.surface_config)
+                {
+                    log::error!("WgpuRenderer: failed to reconfigure surface on resize: {error}");
+                }
+            }
 
             self.path_targets = None;
             #[cfg(feature = "fast")]
@@ -1209,6 +1313,70 @@ impl WgpuRenderer {
             }
             self.write_global_params(false);
         }
+    }
+
+    pub fn is_surface_configured(&self) -> bool {
+        self.surface.is_some()
+    }
+
+    pub fn device_lost(&self) -> bool {
+        self.device_errors.device_lost()
+    }
+
+    /// Release only the native surface while retaining the device, pipelines, atlas,
+    /// and GPU buffers across OHOS `SurfaceDestroy` / `SurfaceCreate` transitions.
+    pub fn unconfigure_surface(&mut self) {
+        self.surface = None;
+        self.path_targets = None;
+        #[cfg(feature = "fast")]
+        {
+            self.fast_frame = fast::frame::FrameState::default();
+        }
+    }
+
+    /// Attach a recreated native surface to the existing renderer.
+    pub fn replace_surface<W: HasWindowHandle + HasDisplayHandle>(
+        &mut self,
+        context: &WgpuContext,
+        window: &W,
+        config: WgpuSurfaceConfig,
+    ) -> anyhow::Result<()> {
+        // Release any previous surface before creating a new one for the same native
+        // window; EGL rejects two active EGLSurfaces on one OHNativeWindow.
+        self.unconfigure_surface();
+
+        let surface = Self::create_surface(&context.instance, window)?;
+        let surface_config =
+            Self::surface_configuration(&surface, &context.adapter, &self.device, &config)?;
+        Self::configure_surface(&self.device, &surface, &surface_config)?;
+
+        let format_changed = surface_config.format != self.surface_config.format;
+        let alpha_mode_changed = surface_config.alpha_mode != self.surface_config.alpha_mode;
+        if format_changed {
+            self.rendering_params =
+                RenderingParameters::new(&context.adapter, surface_config.format);
+        }
+        if format_changed || alpha_mode_changed {
+            self.pipelines = Self::get_or_create_pipelines(
+                context,
+                &self.device,
+                &self.bind_group_layouts,
+                surface_config.format,
+                surface_config.alpha_mode,
+                self.rendering_params.path_sample_count,
+                context.supports_dual_source_blending(),
+            );
+        }
+
+        self.surface_config = surface_config;
+        self.surface = Some(surface);
+        self.write_global_params(format_changed);
+        Ok(())
+    }
+
+    /// Eagerly drop surface-bound GPU resources before the native window is destroyed.
+    pub fn destroy(&mut self) {
+        self.unconfigure_surface();
     }
 
     fn write_global_params(&self, include_gamma: bool) {
@@ -1276,28 +1444,50 @@ impl WgpuRenderer {
     }
 
     pub fn draw(&mut self, scene: &Scene) -> Presentation {
+        if self.device_lost() {
+            log::error!("WgpuRenderer: GPU device lost");
+            return Presentation::Unavailable;
+        }
+
         self.atlas.before_frame();
 
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                drop(frame);
-                self.surface.configure(&self.device, &self.surface_config);
-                return Presentation::Retry;
-            }
-            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.surface_config);
-                return Presentation::Retry;
-            }
-            wgpu::CurrentSurfaceTexture::Timeout => {
-                return Presentation::Retry;
-            }
-            wgpu::CurrentSurfaceTexture::Occluded => {
+        let frame = {
+            let Some(surface) = self.surface.as_ref() else {
                 return Presentation::Unavailable;
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                log::error!("Failed to acquire surface texture: validation error");
-                return Presentation::Unavailable;
+            };
+            match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame) => frame,
+                wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                    drop(frame);
+                    if let Err(error) =
+                        Self::configure_surface(&self.device, surface, &self.surface_config)
+                    {
+                        log::error!(
+                            "WgpuRenderer: failed to reconfigure suboptimal surface: {error}"
+                        );
+                        return Presentation::Unavailable;
+                    }
+                    return Presentation::Retry;
+                }
+                wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                    if let Err(error) =
+                        Self::configure_surface(&self.device, surface, &self.surface_config)
+                    {
+                        log::error!("WgpuRenderer: failed to reconfigure lost surface: {error}");
+                        return Presentation::Unavailable;
+                    }
+                    return Presentation::Retry;
+                }
+                wgpu::CurrentSurfaceTexture::Timeout => {
+                    return Presentation::Retry;
+                }
+                wgpu::CurrentSurfaceTexture::Occluded => {
+                    return Presentation::Unavailable;
+                }
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    log::error!("Failed to acquire surface texture: validation error");
+                    return Presentation::Unavailable;
+                }
             }
         };
         let frame_view = frame
@@ -1519,7 +1709,9 @@ impl WgpuRenderer {
         binding: InstanceBinding,
         pass: &mut wgpu::RenderPass<'_>,
     ) -> bool {
-        let tex_info = self.atlas.get_texture_info(texture_id);
+        let Some(tex_info) = self.atlas.get_texture_info(texture_id) else {
+            return true;
+        };
         self.draw_instances_with_texture(
             range,
             binding,
@@ -1537,7 +1729,9 @@ impl WgpuRenderer {
         binding: InstanceBinding,
         pass: &mut wgpu::RenderPass<'_>,
     ) -> bool {
-        let tex_info = self.atlas.get_texture_info(texture_id);
+        let Some(tex_info) = self.atlas.get_texture_info(texture_id) else {
+            return true;
+        };
         let pipeline = self
             .pipelines
             .subpixel_sprites
@@ -1554,7 +1748,9 @@ impl WgpuRenderer {
         binding: InstanceBinding,
         pass: &mut wgpu::RenderPass<'_>,
     ) -> bool {
-        let tex_info = self.atlas.get_texture_info(texture_id);
+        let Some(tex_info) = self.atlas.get_texture_info(texture_id) else {
+            return true;
+        };
         self.draw_instances_with_texture(
             range,
             binding,

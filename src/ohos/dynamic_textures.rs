@@ -166,17 +166,27 @@ struct UploadedTexture {
 }
 
 impl DynamicTextures {
+    #[allow(dead_code)]
     pub(crate) fn new(
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
         uploads: Arc<DynamicTextureUploads>,
     ) -> Self {
-        let textures = Arc::new(DeviceTextures::default());
         let lost = Arc::new(AtomicBool::new(false));
         device.set_device_lost_callback({
             let lost = lost.clone();
             move |_, _| lost.store(true, Ordering::Release)
         });
+        Self::new_with_lost(device, queue, uploads, lost)
+    }
+
+    pub(crate) fn new_with_lost(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        uploads: Arc<DynamicTextureUploads>,
+        lost: Arc<AtomicBool>,
+    ) -> Self {
+        let textures = Arc::new(DeviceTextures::default());
         {
             let mut devices = uploads.devices.lock();
             devices.retain(|device| device.strong_count() > 0);
