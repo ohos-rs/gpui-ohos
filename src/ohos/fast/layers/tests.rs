@@ -904,6 +904,7 @@ impl Harness {
             queue.clone(),
             bind_group_layouts.textures.clone(),
             atlas_sampler.clone(),
+            wgpu::TextureFormat::Bgra8Unorm,
         );
 
         Some(Harness {

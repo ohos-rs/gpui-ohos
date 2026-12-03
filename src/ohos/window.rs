@@ -223,7 +223,13 @@ impl Drop for OhosWindow {
             }
         }
         if self.window_id == 0 || was_closed {
+            if let Some(ref mut renderer) = *self.renderer.borrow_mut() {
+                renderer.destroy();
+            }
             return;
+        }
+        if let Some(ref mut renderer) = *self.renderer.borrow_mut() {
+            renderer.destroy();
         }
         let Some(client) = self.window_client() else {
             return;
@@ -2469,8 +2475,11 @@ impl OhosWindow {
     /// This method gets the raw_window_handle from OpenHarmonyApp's native_window.
     pub(crate) fn initialize_renderer(&self) -> Result<()> {
         let mut renderer_guard = self.renderer.borrow_mut();
-        if renderer_guard.is_some() {
-            // Already initialized
+        if renderer_guard
+            .as_ref()
+            .is_some_and(|renderer| renderer.is_surface_configured())
+        {
+            // Already initialized and surface is configured
             return Ok(());
         }
 
@@ -2538,6 +2547,7 @@ impl OhosWindow {
                 height: DevicePixels(device_height as i32),
             },
             transparent: true,
+            preferred_present_mode: None,
         };
 
         debug!(
@@ -2561,16 +2571,32 @@ impl OhosWindow {
 
         debug!("OhosWindow: Creating WgpuRenderer...");
 
-        // Create renderer using the window's HasWindowHandle and HasDisplayHandle implementation
-        // which will get the raw_window_handle from native_window
-        let renderer = WgpuRenderer::new(&self.gpu_context, self, config, self.fallback_atlas.borrow().clone())
+        // Create or reattach renderer using the window's HasWindowHandle and HasDisplayHandle
+        // implementation which will get the raw_window_handle from native_window.
+        if let Some(ref mut renderer) = *renderer_guard {
+            renderer
+                .replace_surface(&self.gpu_context, self, config)
+                .map_err(|e| {
+                    warn!("OhosWindow: WgpuRenderer::replace_surface failed: {e:#}");
+                    e
+                })?;
+        } else {
+            let renderer = WgpuRenderer::new(
+                &self.gpu_context,
+                self,
+                config,
+                self.fallback_atlas.borrow().clone(),
+            )
             .map_err(|e| {
-                warn!("OhosWindow: WgpuRenderer::new failed: {}", e);
-                anyhow::anyhow!("Failed to create Wgpu renderer: {}. Make sure native_window is available from OpenHarmonyApp.", e)
+                warn!("OhosWindow: WgpuRenderer::new failed: {e:#}");
+                anyhow::anyhow!(
+                    "Failed to create Wgpu renderer: {e:#}. Make sure native_window is available from OpenHarmonyApp."
+                )
             })?;
 
-        *self.fallback_atlas.borrow_mut() = Some(renderer.sprite_atlas().clone());
-        *renderer_guard = Some(renderer);
+            *self.fallback_atlas.borrow_mut() = Some(renderer.sprite_atlas().clone());
+            *renderer_guard = Some(renderer);
+        }
         // Zed can open its first window after SurfaceCreate was already delivered.
         // Bootstrap frame delivery from the native surface initialized above.
         self.surface_available.set(true);
@@ -2671,7 +2697,9 @@ impl OhosWindow {
                 }
                 self.keyboard_visible.set(false);
                 self.release_accessibility();
-                self.renderer.borrow_mut().take();
+                if let Some(ref mut renderer) = *self.renderer.borrow_mut() {
+                    renderer.unconfigure_surface();
+                }
                 self.set_hovered(false);
             }
             Event::WindowResize {
@@ -4748,7 +4776,12 @@ impl PlatformWindow for OhosWindow {
         }
         // Initialize renderer lazily if not already initialized
         // This ensures native_window is available (after SurfaceCreate event)
-        if self.renderer.borrow().is_none() {
+        let needs_init = self
+            .renderer
+            .borrow()
+            .as_ref()
+            .is_none_or(|renderer| !renderer.is_surface_configured());
+        if needs_init {
             if let Err(e) = self.initialize_renderer() {
                 warn!("OhosWindow: Failed to initialize renderer in draw(): {}", e);
                 self.presentation.record(Presentation::Unavailable);

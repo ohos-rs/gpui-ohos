@@ -818,7 +818,9 @@ pub(crate) fn draw_scene(
                 range,
             ),
             PrimitiveBatch::MonochromeSprites { texture_id, range } => {
-                let texture = atlas_bind_group(target.atlas, texture_id);
+                let Some(texture) = atlas_bind_group(target.atlas, texture_id) else {
+                    continue;
+                };
                 draw_batch(
                     &mut pass,
                     &mut bound,
@@ -831,7 +833,9 @@ pub(crate) fn draw_scene(
                 );
             }
             PrimitiveBatch::SubpixelSprites { texture_id, range } => {
-                let texture = atlas_bind_group(target.atlas, texture_id);
+                let Some(texture) = atlas_bind_group(target.atlas, texture_id) else {
+                    continue;
+                };
                 draw_batch(
                     &mut pass,
                     &mut bound,
@@ -878,7 +882,10 @@ pub(crate) fn draw_scene(
                         };
                         texture_bind_group("dynamic_texture_bind_group", &view)
                     } else {
-                        atlas_bind_group(target.atlas, texture_id)
+                        let Some(bind_group) = atlas_bind_group(target.atlas, texture_id) else {
+                            continue;
+                        };
+                        bind_group
                     };
                 draw_batch(
                     &mut pass,
@@ -899,8 +906,10 @@ pub(crate) fn draw_scene(
     drop(pass);
 }
 
-fn atlas_bind_group(atlas: &WgpuAtlas, texture_id: AtlasTextureId) -> wgpu::BindGroup {
-    atlas.get_texture_info(texture_id).bind_group
+fn atlas_bind_group(atlas: &WgpuAtlas, texture_id: AtlasTextureId) -> Option<wgpu::BindGroup> {
+    atlas
+        .get_texture_info(texture_id)
+        .map(|info| info.bind_group)
 }
 
 /// Begins a pass that draws into `view`, cleared to `clear` if one is given.

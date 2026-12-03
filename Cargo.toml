@@ -59,7 +59,7 @@ smol = "2.0"
 uuid = { version = "1.1.2", features = ["v4", "v5", "v7", "serde"] }
 url = "2"
 unicode-script = "0.5"
-wgpu = { version = "30.0.1", default-features = false, features = ["parking_lot", "std", "wgsl"] }
+wgpu = { version = "30.0.2", default-features = false, features = ["parking_lot", "std", "gles", "vulkan", "wgsl"] }
 
 [package]
 name = "gpui-ohos"
@@ -71,10 +71,8 @@ description = "OpenHarmony platform support for GPUI"
 repository = "https://github.com/ohos-rs/gpui-ohos"
 
 [features]
-default = ["gles"]
+default = []
 fast = ["dep:gpui-fast"]
-gles = ["wgpu/gles"]
-vulkan = ["wgpu/vulkan"]
 native-vsync = ["dep:ohos-vsync-binding"]
 audio = ["dep:openharmony-ability-plugin-audio"]
 grid = ["dep:harfrust"]

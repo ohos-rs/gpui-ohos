@@ -23,10 +23,8 @@ openharmony-ability-derive = "1.0.0-beta.5"
 openharmony-ability-plugin-permission = "1.0.0-beta.5"
 
 [features]
-default = ["gles", "api-26"]
+default = ["api-26"]
 fast = ["gpui-ohos/fast"]
-gles = ["gpui-ohos/gles"]
-vulkan = ["gpui-ohos/vulkan"]
 native-vsync = ["gpui-ohos/native-vsync"]
 native-input = ["gpui-ohos/native-input"]
 api-19 = ["gpui-ohos/api-19"]
