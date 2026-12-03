@@ -12,10 +12,11 @@ use std::{
 };
 
 use gpui_ohos::{
-    App, AppContext, Application, ApplicationHandle, Bounds, ClipboardItem, Context, IntoElement,
-    KeyBinding, Menu, MenuItem, PathPromptOptions, Render, SystemNotification,
-    SystemNotificationAction, WeakEntity, Window, WindowAppearance, WindowBackgroundAppearance,
-    WindowBounds, WindowId, WindowOptions, actions, div, point, prelude::*, px, rgb, rgba, size,
+    App, AppContext, Application, ApplicationHandle, Bounds, ClipboardItem, Context, Image,
+    ImageFormat, IntoElement, KeyBinding, Menu, MenuItem, PathBuilder, PathPromptOptions, Render,
+    SystemNotification, SystemNotificationAction, WeakEntity, Window, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowId, WindowOptions, actions, canvas, div, img,
+    linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba, size,
 };
 use log::LevelFilter;
 use ohos_hilog_binding::log::Config;
@@ -54,6 +55,7 @@ struct CaptureDemo {
     capabilities: gpui_ohos::Entity<capabilities_demo::CapabilitiesDemo>,
     ime: gpui_ohos::Entity<ime_demo::ImeDemo>,
     app: OpenHarmonyApp,
+    sample_image: Arc<Image>,
     status: String,
     credentials: String,
     appearance_step: usize,
@@ -321,6 +323,15 @@ impl Render for CaptureDemo {
                     }))
             })
             .collect::<Vec<_>>();
+        let gpu_summary = window
+            .gpu_specs()
+            .map(|specs| {
+                format!(
+                    "{} | driver={} | sw={}",
+                    specs.device_name, specs.driver_name, specs.is_software_emulated
+                )
+            })
+            .unwrap_or_else(|| "unavailable".into());
         div()
             .flex()
             .size_full()
@@ -345,6 +356,95 @@ impl Render for CaptureDemo {
             } else {
                 "Frame source: XComponent"
             })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_3()
+                    .rounded_lg()
+                    .border_2()
+                    .border_color(rgb(0x3b82f6))
+                    .shadow_lg()
+                    .bg(rgb(if dark { 0x27272a } else { 0xf4f4f5 }))
+                    .child(div().text_sm().child("Renderer: ohos-wgpu"))
+                    .child(div().text_xs().child(format!("GPU: {gpu_summary}")))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_sm().underline().child("Underlined Mono Text"))
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_1()
+                                    .text_sm()
+                                    .border_2()
+                                    .border_dashed()
+                                    .border_color(rgb(0xf59e0b))
+                                    .rounded_md()
+                                    .child("Dashed"),
+                            )
+                            .child(
+                                div()
+                                    .w(px(80.))
+                                    .h(px(28.))
+                                    .rounded_md()
+                                    .bg(linear_gradient(
+                                        45.0,
+                                        linear_color_stop(rgb(0xef4444), 0.0),
+                                        linear_color_stop(rgb(0x3b82f6), 1.0),
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                canvas(
+                                    |bounds, _, _| bounds,
+                                    |bounds, _, window, _| {
+                                        let mut builder = PathBuilder::fill();
+                                        let x0 = bounds.origin.x;
+                                        let y0 = bounds.origin.y;
+                                        let w = bounds.size.width;
+                                        let h = bounds.size.height;
+                                        builder.move_to(point(x0 + w * 0.5, y0 + px(2.)));
+                                        builder.cubic_bezier_to(
+                                            point(x0 + w * 0.95, y0 + h * 0.55),
+                                            point(x0 + w * 0.85, y0 + px(2.)),
+                                            point(x0 + w * 0.98, y0 + h * 0.3),
+                                        );
+                                        builder.curve_to(
+                                            point(x0 + w * 0.5, y0 + h - px(2.)),
+                                            point(x0 + w * 0.85, y0 + h - px(2.)),
+                                        );
+                                        builder.curve_to(
+                                            point(x0 + w * 0.05, y0 + h * 0.55),
+                                            point(x0 + w * 0.15, y0 + h - px(2.)),
+                                        );
+                                        builder.cubic_bezier_to(
+                                            point(x0 + w * 0.5, y0 + px(2.)),
+                                            point(x0 + w * 0.02, y0 + h * 0.3),
+                                            point(x0 + w * 0.15, y0 + px(2.)),
+                                        );
+                                        builder.close();
+                                        if let Ok(path) = builder.build() {
+                                            window.paint_path(path, rgb(0x10b981));
+                                        }
+                                    },
+                                )
+                                .w(px(64.))
+                                .h(px(40.)),
+                            )
+                            .child(img(self.sample_image.clone()).w(px(40.)).h(px(40.)))
+                            .child(div().w(px(40.)).h(px(40.)).bg(rgb(0xec4899))),
+                    ),
+            )
             .child(self.capabilities.clone())
             .child(self.ime.clone())
             .child(format!("Appearance: {}", self.appearance_status))
@@ -815,6 +915,10 @@ fn openharmony_app(app: OpenHarmonyApp) {
                             .new(|_| capabilities_demo::CapabilitiesDemo::new(inner_app.clone())),
                         ime,
                         app: inner_app.clone(),
+                        sample_image: Arc::new(Image::from_bytes(
+                            ImageFormat::Png,
+                            include_bytes!("fixtures/clipboard.png").to_vec(),
+                        )),
                         status: "idle".into(),
                         credentials: "idle".into(),
                         appearance_step: 0,
