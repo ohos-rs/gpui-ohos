@@ -214,7 +214,7 @@ pub(crate) fn record_into(
     scene: &Scene,
     frame_view: &wgpu::TextureView,
     clear: wgpu::Color,
-) -> Result<wgpu::SubmissionIndex> {
+) -> Result<Option<wgpu::SubmissionIndex>> {
     // State can change while the host lends out the native GPU resources.
     let mut state = std::mem::take(host.frame_state());
     let result = record_with(host, &mut state, scene, frame_view, clear);
@@ -228,7 +228,7 @@ fn record_with(
     scene: &Scene,
     frame_view: &wgpu::TextureView,
     clear: wgpu::Color,
-) -> Result<wgpu::SubmissionIndex> {
+) -> Result<Option<wgpu::SubmissionIndex>> {
     state.bind_groups.begin_frame();
 
     // The layer tiles to rasterize before the frame draws them.
@@ -502,7 +502,7 @@ fn record(
     scenes: &[PlannedScene],
     uploads: &[SceneUpload],
     paths: &PathUpload,
-) -> wgpu::SubmissionIndex {
+) -> Option<wgpu::SubmissionIndex> {
     let graph = DrawGraph { scenes, uploads };
     let mut encoder = target
         .device

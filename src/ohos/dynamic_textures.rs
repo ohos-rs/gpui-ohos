@@ -234,6 +234,7 @@ impl DynamicTextures {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&Default::default());
             UploadedTexture {
@@ -383,6 +384,7 @@ impl DynamicTextures {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let handle = gpui::DynamicTexture::new_gpu(size).map_err(GpuTextureError::Operation)?;
         let view = Arc::new(texture.create_view(&Default::default()));

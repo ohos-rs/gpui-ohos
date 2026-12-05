@@ -59,7 +59,7 @@ smol = "2.0"
 uuid = { version = "1.1.2", features = ["v4", "v5", "v7", "serde"] }
 url = "2"
 unicode-script = "0.5"
-wgpu = { version = "30.0.2", default-features = false, features = ["parking_lot", "std", "gles", "vulkan", "wgsl"] }
+wgpu = { version = "31.0.0", default-features = false, features = ["std", "gles", "vulkan", "wgsl"] }
 
 [package]
 name = "gpui-ohos"
