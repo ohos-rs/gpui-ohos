@@ -23,7 +23,7 @@ profiling = "1"
 raw-window-handle = "0.6"
 rustc-hash = "2"
 smol = "2"
-wgpu = { version = "31.0.0", default-features = false, features = ["std", "metal", "vulkan", "wgsl"] }
+wgpu = { version = "31.0.0", default-features = false, features = ["std", "angle", "gles", "metal", "vulkan", "vulkan-portability", "wgsl"] }
 
 [profile.dev]
 debug = 0

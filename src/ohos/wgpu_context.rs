@@ -8,14 +8,11 @@ use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-#[cfg(target_env = "ohos")]
 use wgpu::hal::Instance as _;
 
-#[cfg(target_env = "ohos")]
 #[derive(Debug)]
 struct OhosDisplayHandle;
 
-#[cfg(target_env = "ohos")]
 impl raw_window_handle::HasDisplayHandle for OhosDisplayHandle {
     fn display_handle(
         &self,
@@ -124,18 +121,12 @@ impl WgpuContext {
             instance_flags.remove(wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::DEBUG);
         }
 
-        #[cfg(target_env = "ohos")]
-        let display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>> =
-            Some(Box::new(OhosDisplayHandle));
-        #[cfg(not(target_env = "ohos"))]
-        let display = None;
-
         wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
             flags: instance_flags,
             backend_options: wgpu::BackendOptions::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-            display,
+            display: Some(Box::new(OhosDisplayHandle)),
         })
     }
 
@@ -343,7 +334,6 @@ impl WgpuContext {
         });
     }
 
-    #[cfg(target_env = "ohos")]
     fn prepare_adapter(instance: &wgpu::Instance, adapter: wgpu::Adapter) -> wgpu::Adapter {
         let webgl2_minimum =
             wgpu::Limits::downlevel_webgl2_defaults().max_inter_stage_shader_variables;
@@ -390,16 +380,10 @@ impl WgpuContext {
         adapter
     }
 
-    #[cfg(not(target_env = "ohos"))]
-    fn prepare_adapter(_instance: &wgpu::Instance, adapter: wgpu::Adapter) -> wgpu::Adapter {
-        adapter
-    }
-
     fn select_color_texture_format(adapter: &wgpu::Adapter) -> anyhow::Result<wgpu::TextureFormat> {
         let required_usages = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         let bgra_features = adapter.get_texture_format_features(wgpu::TextureFormat::Bgra8Unorm);
         let rgba_features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba8Unorm);
-        #[cfg(any(target_family = "wasm", target_os = "android", target_env = "ohos"))]
         if adapter.get_info().backend == wgpu::Backend::Gl
             && rgba_features.allowed_usages.contains(required_usages)
         {
@@ -452,7 +436,6 @@ impl WgpuContext {
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
         };
 
-        #[cfg(target_env = "ohos")]
         if adapter.get_info().backend == wgpu::Backend::Vulkan {
             if let Some(device_and_queue) = Self::create_ohos_vulkan_device(adapter, &desc)? {
                 return Ok(device_and_queue);
@@ -465,7 +448,6 @@ impl WgpuContext {
             .map_err(|e| anyhow::anyhow!("Failed to create wgpu device: {e}"))
     }
 
-    #[cfg(target_env = "ohos")]
     fn create_ohos_vulkan_device(
         adapter: &wgpu::Adapter,
         desc: &wgpu::DeviceDescriptor<'_>,
