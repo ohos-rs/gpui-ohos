@@ -8,14 +8,11 @@ use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-#[cfg(target_env = "ohos")]
 use wgpu::hal::Instance as _;
 
-#[cfg(target_env = "ohos")]
 #[derive(Debug)]
 struct OhosDisplayHandle;
 
-#[cfg(target_env = "ohos")]
 impl raw_window_handle::HasDisplayHandle for OhosDisplayHandle {
     fn display_handle(
         &self,
@@ -124,18 +121,12 @@ impl WgpuContext {
             instance_flags.remove(wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::DEBUG);
         }
 
-        #[cfg(target_env = "ohos")]
-        let display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>> =
-            Some(Box::new(OhosDisplayHandle));
-        #[cfg(not(target_env = "ohos"))]
-        let display = None;
-
         wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
             flags: instance_flags,
             backend_options: wgpu::BackendOptions::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-            display,
+            display: Some(Box::new(OhosDisplayHandle)),
         })
     }
 
@@ -343,7 +334,6 @@ impl WgpuContext {
         });
     }
 
-    #[cfg(target_env = "ohos")]
     fn prepare_adapter(instance: &wgpu::Instance, adapter: wgpu::Adapter) -> wgpu::Adapter {
         let webgl2_minimum =
             wgpu::Limits::downlevel_webgl2_defaults().max_inter_stage_shader_variables;
@@ -390,16 +380,10 @@ impl WgpuContext {
         adapter
     }
 
-    #[cfg(not(target_env = "ohos"))]
-    fn prepare_adapter(_instance: &wgpu::Instance, adapter: wgpu::Adapter) -> wgpu::Adapter {
-        adapter
-    }
-
     fn select_color_texture_format(adapter: &wgpu::Adapter) -> anyhow::Result<wgpu::TextureFormat> {
         let required_usages = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         let bgra_features = adapter.get_texture_format_features(wgpu::TextureFormat::Bgra8Unorm);
         let rgba_features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba8Unorm);
-        #[cfg(any(target_family = "wasm", target_os = "android", target_env = "ohos"))]
         if adapter.get_info().backend == wgpu::Backend::Gl
             && rgba_features.allowed_usages.contains(required_usages)
         {
@@ -442,17 +426,90 @@ impl WgpuContext {
         let required_limits = wgpu::Limits::downlevel_webgl2_defaults()
             .using_resolution(adapter_limits.clone())
             .using_alignment(adapter_limits);
+        let desc = wgpu::DeviceDescriptor {
+            label: Some("gpui_device"),
+            required_features,
+            required_limits,
+            default_queue: wgpu::QueueDescriptor::default(),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            trace: wgpu::Trace::Off,
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        };
+
+        if adapter.get_info().backend == wgpu::Backend::Vulkan {
+            if let Some(device_and_queue) = Self::create_ohos_vulkan_device(adapter, &desc)? {
+                return Ok(device_and_queue);
+            }
+        }
+
         adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("gpui_device"),
-                required_features,
-                required_limits,
-                memory_hints: wgpu::MemoryHints::MemoryUsage,
-                trace: wgpu::Trace::Off,
-                experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            })
+            .request_device(&desc)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to create wgpu device: {e}"))
+    }
+
+    fn create_ohos_vulkan_device(
+        adapter: &wgpu::Adapter,
+        desc: &wgpu::DeviceDescriptor<'_>,
+    ) -> anyhow::Result<Option<(wgpu::Device, wgpu::Queue)>> {
+        const EXTERNAL_MEMORY_FD_EXT: &std::ffi::CStr = c"VK_KHR_external_memory_fd";
+
+        let available_features = adapter.features();
+        if !available_features.contains(desc.required_features) {
+            anyhow::bail!(
+                "Adapter does not support requested features: {:?}",
+                desc.required_features - available_features
+            );
+        }
+
+        let mut effective_features = desc.required_features;
+        if available_features.contains(wgpu::Features::CORE_FEATURES_AND_LIMITS) {
+            effective_features |= wgpu::Features::CORE_FEATURES_AND_LIMITS;
+        }
+
+        // SAFETY: The HAL adapter guard is scoped to opening the raw Vulkan device and
+        // dropped before handing ownership of `open_device` back to `adapter`.
+        let open_device = unsafe {
+            let Some(hal_adapter) = adapter.as_hal::<wgpu::hal::api::Vulkan>() else {
+                return Ok(None);
+            };
+            if !hal_adapter
+                .required_device_extensions(effective_features)
+                .contains(&EXTERNAL_MEMORY_FD_EXT)
+            {
+                return Ok(None);
+            }
+
+            // On HarmonyOS Maleoon Vulkan drivers (`vulkan.hvgr_v200.so`), enabling the
+            // optional `VK_KHR_external_memory_fd` device extension causes a NULL-pointer
+            // SIGSEGV inside `vkCreateDescriptorSetLayout` when wgpu creates its internal
+            // empty bind group layout. Omit that unused extension when opening the device.
+            hal_adapter
+                .open_with_callback(
+                    effective_features,
+                    &desc.required_limits,
+                    &desc.memory_hints,
+                    Some(Box::new(|args| {
+                        args.extensions.retain(|ext| *ext != EXTERNAL_MEMORY_FD_EXT);
+                        log::info!(
+                            "Opened OHOS Vulkan device with extensions: {:?}",
+                            args.extensions
+                        );
+                    })),
+                )
+                .map_err(|e| anyhow::anyhow!("Failed to open OHOS Vulkan HAL device: {e}"))?
+        };
+
+        let effective_desc = wgpu::DeviceDescriptor {
+            required_features: effective_features,
+            ..desc.clone()
+        };
+        // SAFETY: `open_device` was created from `adapter`'s underlying HAL adapter using
+        // `effective_features` and `effective_desc.required_limits`.
+        let device_and_queue =
+            unsafe { adapter.create_device_from_hal(open_device, &effective_desc) }
+                .map_err(|e| anyhow::anyhow!("Failed to create wgpu device from HAL: {e}"))?;
+        Ok(Some(device_and_queue))
     }
 
     pub fn supports_dual_source_blending(&self) -> bool {
