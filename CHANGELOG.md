@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+## 0.0.1-beta.1
+
+### Added
+
+- Add optional `fast` Cargo feature supporting the official `gpui-fast` core
+  (`=0.1.16`) with scroll-layer tile caching, analytic rounded overflow
+  clipping, Fast dynamic textures (BGRA uploads, partial updates, and owned GPU
+  render targets via `PlatformServices`), and platform/window `debug_state`
+  diagnostics (#19, #20).
+
+### Changed
+
+- Upgrade `wgpu` to `31.0.0`, enabling native OpenHarmony Vulkan surface
+  creation (`VK_OHOS_surface`) alongside automatic runtime backend selection
+  (Vulkan / GLES) aligned with upstream `gpui-wgpu` (#25, #26).
+- Upgrade pinned GPUI cores to align with GPUI Kit 0.10.0 (`gpui-pre =0.3.12`,
+  `gpui-fast =0.1.16`) (#20).
+- Bump example `@ohos-rs/ability*` HAR dependencies to `1.0.0-beta.5` and add a
+  renderer diagnostics card to the demo view (#18, #25).
+
+### Fixed
+
+- Omit the unused optional `VK_KHR_external_memory_fd` device extension when
+  opening OHOS Vulkan devices to avoid a `vkCreateDescriptorSetLayout` SIGSEGV
+  in HarmonyOS Maleoon Vulkan drivers (`vulkan.hvgr_v200.so`) (#26).
+- Restore persistent file grants in the background during platform
+  initialization before invoking the launch callback (bounded by a 2s startup
+  wait), process new grants immediately before the first frame, and never block
+  GPU initialization failure reporting on file grant restoration (#22).
+- Keep confirmed file grants when FileShare reports individual failures in a
+  persistence batch (`ohos-fileshare-binding 0.3.0`), so approved folders stay
+  available after restart (#23).
+
+## 0.0.1-beta.0
+
 ### Breaking
 
 - Audio playback is now behind the nondefault `audio` Cargo feature.
@@ -57,13 +92,6 @@
   callback, logging errors or timeouts so startup still continues.
 
 ### Fixed
-
-- Restore persistent file grants in the background during platform
-  initialization before invoking the launch callback (bounded by a 2s startup
-  wait), process new grants immediately before the first frame, and never block
-  GPU initialization failure reporting on file grant restoration.
-- Keep confirmed file grants when FileShare reports individual failures in a
-  persistence batch, so approved folders stay available after restart.
 
 - Restore the pre-pointer-scroll native wheel and touchpad signs. Discrete
   wheels continue to use GPUI line units with the system scroll-step coefficient;
