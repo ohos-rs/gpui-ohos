@@ -8,12 +8,10 @@ No core patch, Git dependency, or environment-variable fallback is required.
 ```toml
 [dependencies]
 gpui-fast = { package = "gpui-fast", version = "=0.1.16", default-features = false }
-gpui-ohos = { version = "0.0.1-beta.0", features = ["fast"] }
+gpui-ohos = { version = "0.0.1-beta.1", features = ["fast"] }
 ```
 
-This feature is currently available in this source branch; the published
-`gpui-ohos 0.0.1-beta.0` package does not yet contain it. Use a local checkout
-or a source override until a backend release includes the feature.
+This feature is included starting in `gpui-ohos 0.0.1-beta.1`.
 
 Every crate exchanging GPUI values must select the same core: the application,
 OHOS backend, GPUI Kit, router, and optional diagnostics. GPUI Kit exposes

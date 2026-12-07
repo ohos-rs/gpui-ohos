@@ -63,7 +63,7 @@ wgpu = { version = "31.0.0", default-features = false, features = ["std", "gles"
 
 [package]
 name = "gpui-ohos"
-version = "0.0.1-beta.0"
+version = "0.0.1-beta.1"
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
