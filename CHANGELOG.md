@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.0.1-beta.2
+
+### Changed
+
+- Upgrade `openharmony-ability` (`1.0.0-beta.6`), ability plugin crates (`1.0.0-beta.5`–`1.0.0-beta.8`), `ohos-*-binding` native bindings, and example `@ohos-rs/ability*` HAR packages (`1.0.0-beta.8`) to latest crates.io and OHPM releases (#29).
+- Adapt `WindowPromptRequest` and `ShowNotificationRequest` call sites in `src/ohos/window.rs` and `src/ohos/platform.rs` to the `openharmony-ability-plugin-window 1.0.0-beta.8` and `openharmony-ability-plugin-notification 1.0.0-beta.8` APIs (#29).
+
+### Fixed
+
+- Prevent startup crashes on HarmonyOS extra/virtual displays reporting `DISPLAY_MANAGER_UNKNOWN` orientation or unknown rotation values by upgrading to `ohos-display-binding 0.2.1` (#29).
+
 ## 0.0.1-beta.1
 
 ### Added
