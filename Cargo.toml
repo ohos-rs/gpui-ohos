@@ -26,27 +26,27 @@ gpui-fast = { package = "gpui-fast", version = "=0.1.16", default-features = fal
 itertools = "0.14.0"
 image = { version = "0.25.1", default-features = false }
 log = "0.4"
-ohos-accessibility-binding = "0.2.0"
-ohos-asset-binding = "0.1.6"
+ohos-accessibility-binding = "0.2.1"
+ohos-asset-binding = "0.1.7"
 ohos-device-binding = "0.1.0"
-ohos-fileuri-binding = "0.2.4"
+ohos-fileuri-binding = "0.2.5"
 ohos-fileshare-binding = "0.3.0"
 ohos-init-binding = "0.1.4"
-ohos-resource-manager-binding = "0.3.6"
+ohos-resource-manager-binding = "0.3.7"
 ohos-vsync-binding = { version = "0.3.2", default-features = false, features = ["api-20"] }
 napi-ohos = "=1.2.0"
 napi-derive-ohos = "=1.2.0"
-openharmony-ability = { version = "1.0.0-beta.5", features = ["keyboard", "mouse", "drag"] }
-openharmony-ability-plugin-audio = "1.0.0-beta.4"
-openharmony-ability-plugin-menu = "1.0.0-beta.5"
-openharmony-ability-plugin-notification = "1.0.0-beta.5"
-openharmony-ability-plugin-resource = "1.0.0-beta.5"
-openharmony-ability-plugin-system-state = "1.0.0-beta.5"
-openharmony-ability-plugin-app-control = "1.0.0-beta.5"
-openharmony-ability-plugin-clipboard = { version = "1.0.0-beta.5", features = ["api-18"] }
-openharmony-ability-plugin-files = "1.0.0-beta.5"
-openharmony-ability-plugin-url = "1.0.0-beta.5"
-openharmony-ability-plugin-window = "1.0.0-beta.5"
+openharmony-ability = { version = "1.0.0-beta.6", features = ["keyboard", "mouse", "drag"] }
+openharmony-ability-plugin-audio = "1.0.0-beta.5"
+openharmony-ability-plugin-menu = "1.0.0-beta.6"
+openharmony-ability-plugin-notification = "1.0.0-beta.8"
+openharmony-ability-plugin-resource = "1.0.0-beta.6"
+openharmony-ability-plugin-system-state = "1.0.0-beta.8"
+openharmony-ability-plugin-app-control = "1.0.0-beta.6"
+openharmony-ability-plugin-clipboard = { version = "1.0.0-beta.6", features = ["api-18"] }
+openharmony-ability-plugin-files = "1.0.0-beta.7"
+openharmony-ability-plugin-url = "1.0.0-beta.6"
+openharmony-ability-plugin-window = "1.0.0-beta.8"
 parking_lot = "0.12.1"
 profiling = "1"
 serde = { version = "1", features = ["derive"] }

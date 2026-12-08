@@ -290,4 +290,16 @@ mod tests {
         bad_density.density_pixels = 0.0;
         assert!(snapshot_from_native(&bad_density, true).is_none());
     }
+
+    #[test]
+    fn accepts_unknown_orientation_and_fallback_rotation_on_virtual_displays() {
+        let mut info = sample_display_info();
+        info.id = 1155;
+        info.orientation = Orientation::Unknown;
+        info.rotation = Rotation::Other(99);
+        let snapshot =
+            snapshot_from_native(&info, false).expect("virtual display snapshot should succeed");
+        assert_eq!(snapshot.id, 1155);
+        assert_eq!((snapshot.width, snapshot.height), (2560, 1600));
+    }
 }

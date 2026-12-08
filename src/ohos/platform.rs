@@ -1419,11 +1419,9 @@ impl OhosPlatform {
                     window_id: 0,
                     message: "Unable to initialize graphics".into(),
                     detail: Some(detail),
-                    level: 2,
                     buttons: vec!["Close".into()],
                     cancel_index: Some(0),
-                    anchor: None,
-                    appearance: None,
+                    cancel_on_touch_outside: false,
                 })
                 .await?;
             Ok::<(), anyhow::Error>(())
@@ -1831,11 +1829,9 @@ pub(super) async fn show_platform_error(
                 window_id,
                 message: message.into(),
                 detail: Some(detail),
-                level: 2,
                 buttons: vec!["OK".into()],
                 cancel_index: Some(0),
-                anchor: None,
-                appearance: None,
+                cancel_on_touch_outside: false,
             })
             .await?;
         Ok::<(), anyhow::Error>(())
@@ -2492,11 +2488,13 @@ impl Platform for OhosPlatform {
         };
         self.background_executor
             .spawn(async move {
-                let request = ShowNotificationRequest {
-                    tag: notification.tag.to_string(),
-                    title: notification.title.to_string(),
-                    body: notification.body.to_string(),
-                    actions: notification
+                let request = ShowNotificationRequest::new(
+                    notification.tag.to_string(),
+                    notification.title.to_string(),
+                    notification.body.to_string(),
+                )
+                .actions(
+                    notification
                         .actions
                         .into_iter()
                         .map(|action| NotificationAction {
@@ -2504,7 +2502,7 @@ impl Platform for OhosPlatform {
                             label: action.label.to_string(),
                         })
                         .collect(),
-                };
+                );
                 match async { NotificationClient::new(&app)?.show(request).await }.await {
                     Ok(true) => log::info!("OHOS notification published"),
                     Ok(false) => warn!("OHOS notification was not accepted"),
