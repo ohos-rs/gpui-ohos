@@ -452,8 +452,6 @@ impl WgpuContext {
         adapter: &wgpu::Adapter,
         desc: &wgpu::DeviceDescriptor<'_>,
     ) -> anyhow::Result<Option<(wgpu::Device, wgpu::Queue)>> {
-        const EXTERNAL_MEMORY_FD_EXT: &std::ffi::CStr = c"VK_KHR_external_memory_fd";
-
         let available_features = adapter.features();
         if !available_features.contains(desc.required_features) {
             anyhow::bail!(
@@ -467,30 +465,36 @@ impl WgpuContext {
             effective_features |= wgpu::Features::CORE_FEATURES_AND_LIMITS;
         }
 
+        let adapter_info = adapter.get_info();
+
         // SAFETY: The HAL adapter guard is scoped to opening the raw Vulkan device and
         // dropped before handing ownership of `open_device` back to `adapter`.
         let open_device = unsafe {
             let Some(hal_adapter) = adapter.as_hal::<wgpu::hal::api::Vulkan>() else {
                 return Ok(None);
             };
-            if !hal_adapter
-                .required_device_extensions(effective_features)
-                .contains(&EXTERNAL_MEMORY_FD_EXT)
-            {
+            let mut filtered_extensions =
+                hal_adapter.required_device_extensions(effective_features);
+            if !filter_ohos_vulkan_extensions(&adapter_info, &mut filtered_extensions) {
                 return Ok(None);
             }
+            let filtered_features =
+                hal_adapter.physical_device_features(&filtered_extensions, effective_features);
 
-            // On HarmonyOS Maleoon Vulkan drivers (`vulkan.hvgr_v200.so`), enabling the
-            // optional `VK_KHR_external_memory_fd` device extension causes a NULL-pointer
-            // SIGSEGV inside `vkCreateDescriptorSetLayout` when wgpu creates its internal
-            // empty bind group layout. Omit that unused extension when opening the device.
+            // On HarmonyOS Maleoon Vulkan drivers, enabling optional `VK_KHR_external_memory_fd`
+            // (observed on Maleoon 910 / `vulkan.hvgr_v200.so`) or `VK_EXT_robustness2` (observed
+            // on Maleoon 935) causes a SIGSEGV inside `vkCreateDescriptorSetLayout` when wgpu
+            // creates its internal empty bind group layout. Omit those extensions and recompute
+            // `device_features` so `VkDeviceCreateInfo.pNext` does not chain feature structs for
+            // disabled extensions.
             hal_adapter
                 .open_with_callback(
                     effective_features,
                     &desc.required_limits,
                     &desc.memory_hints,
-                    Some(Box::new(|args| {
-                        args.extensions.retain(|ext| *ext != EXTERNAL_MEMORY_FD_EXT);
+                    Some(Box::new(move |args| {
+                        *args.extensions = filtered_extensions;
+                        *args.device_features = filtered_features;
                         log::info!(
                             "Opened OHOS Vulkan device with extensions: {:?}",
                             args.extensions
@@ -528,6 +532,28 @@ impl WgpuContext {
     pub fn errors(&self) -> &Arc<DeviceErrorState> {
         &self.errors
     }
+}
+
+const HUAWEI_VENDOR_ID: u32 = 0x19e5;
+const EXTERNAL_MEMORY_FD_EXT: &std::ffi::CStr = c"VK_KHR_external_memory_fd";
+const ROBUSTNESS2_EXT: &std::ffi::CStr = c"VK_EXT_robustness2";
+
+fn is_huawei_maleoon_adapter(info: &wgpu::AdapterInfo) -> bool {
+    info.vendor == HUAWEI_VENDOR_ID
+        || info.name.to_ascii_lowercase().contains("maleoon")
+        || info.driver.to_ascii_lowercase().contains("maleoon")
+}
+
+fn filter_ohos_vulkan_extensions(
+    info: &wgpu::AdapterInfo,
+    extensions: &mut Vec<&'static std::ffi::CStr>,
+) -> bool {
+    let omit_robustness2 = is_huawei_maleoon_adapter(info);
+    let original_len = extensions.len();
+    extensions.retain(|ext| {
+        *ext != EXTERNAL_MEMORY_FD_EXT && (!omit_robustness2 || *ext != ROBUSTNESS2_EXT)
+    });
+    extensions.len() != original_len
 }
 
 fn log_adapter_details(
@@ -576,7 +602,27 @@ fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeviceErrorState, parse_pci_id};
+    use super::{
+        DeviceErrorState, EXTERNAL_MEMORY_FD_EXT, HUAWEI_VENDOR_ID, ROBUSTNESS2_EXT,
+        filter_ohos_vulkan_extensions, parse_pci_id,
+    };
+
+    fn test_adapter_info(vendor: u32, name: &str, driver: &str) -> wgpu::AdapterInfo {
+        wgpu::AdapterInfo {
+            name: name.to_string(),
+            vendor,
+            device: 0,
+            device_type: wgpu::DeviceType::IntegratedGpu,
+            device_pci_bus_id: String::new(),
+            driver: driver.to_string(),
+            driver_info: String::new(),
+            backend: wgpu::Backend::Vulkan,
+            subgroup_min_size: 4,
+            subgroup_max_size: 64,
+            transient_saves_memory: None,
+            limit_bucket: None,
+        }
+    }
 
     #[test]
     fn device_errors_are_observed_independently() {
@@ -604,5 +650,44 @@ mod tests {
         assert_eq!(parse_pci_id("0XABCD").unwrap(), 0xabcd);
         assert!(parse_pci_id("123").is_err());
         assert!(parse_pci_id("zzzz").is_err());
+    }
+
+    #[test]
+    fn maleoon_omits_external_memory_fd_and_robustness2() {
+        let info = test_adapter_info(HUAWEI_VENDOR_ID, "Maleoon 935", "Maleoon 935");
+        let mut extensions = vec![
+            c"VK_KHR_swapchain",
+            c"VK_KHR_incremental_present",
+            ROBUSTNESS2_EXT,
+            EXTERNAL_MEMORY_FD_EXT,
+        ];
+
+        assert!(filter_ohos_vulkan_extensions(&info, &mut extensions));
+        assert_eq!(
+            extensions,
+            vec![c"VK_KHR_swapchain", c"VK_KHR_incremental_present"]
+        );
+    }
+
+    #[test]
+    fn maleoon_omits_robustness2_even_without_external_memory_fd() {
+        let info = test_adapter_info(0, "Maleoon 935", "");
+        let mut extensions = vec![c"VK_KHR_swapchain", ROBUSTNESS2_EXT];
+
+        assert!(filter_ohos_vulkan_extensions(&info, &mut extensions));
+        assert_eq!(extensions, vec![c"VK_KHR_swapchain"]);
+    }
+
+    #[test]
+    fn non_maleoon_keeps_robustness2_and_only_omits_external_memory_fd() {
+        let info = test_adapter_info(0x1ae0, "SwiftShader Device", "SwiftShader driver");
+        let mut extensions = vec![c"VK_KHR_swapchain", ROBUSTNESS2_EXT, EXTERNAL_MEMORY_FD_EXT];
+
+        assert!(filter_ohos_vulkan_extensions(&info, &mut extensions));
+        assert_eq!(extensions, vec![c"VK_KHR_swapchain", ROBUSTNESS2_EXT]);
+
+        let mut clean_extensions = vec![c"VK_KHR_swapchain", ROBUSTNESS2_EXT];
+        assert!(!filter_ohos_vulkan_extensions(&info, &mut clean_extensions));
+        assert_eq!(clean_extensions, vec![c"VK_KHR_swapchain", ROBUSTNESS2_EXT]);
     }
 }
