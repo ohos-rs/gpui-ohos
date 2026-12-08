@@ -8,7 +8,7 @@ No core patch, Git dependency, or environment-variable fallback is required.
 ```toml
 [dependencies]
 gpui-fast = { package = "gpui-fast", version = "=0.1.16", default-features = false }
-gpui-ohos = { version = "0.0.1-beta.1", features = ["fast"] }
+gpui-ohos = { version = "0.0.1-beta.2", features = ["fast"] }
 ```
 
 This feature is included starting in `gpui-ohos 0.0.1-beta.1`.

@@ -4306,7 +4306,7 @@ impl PlatformWindow for OhosWindow {
 
     fn prompt(
         &self,
-        level: PromptLevel,
+        _level: PromptLevel,
         msg: &str,
         detail: Option<&str>,
         answers: &[PromptButton],
@@ -4319,11 +4319,6 @@ impl PlatformWindow for OhosWindow {
             window_id: self.window_id,
             message: msg.to_owned(),
             detail: detail.map(str::to_owned),
-            level: match level {
-                PromptLevel::Info => 0,
-                PromptLevel::Warning => 1,
-                PromptLevel::Critical => 2,
-            },
             buttons: answers
                 .iter()
                 .map(|answer| answer.label().to_string())
@@ -4332,8 +4327,7 @@ impl PlatformWindow for OhosWindow {
                 .iter()
                 .position(PromptButton::is_cancel)
                 .map(|index| index as u32),
-            anchor: None,
-            appearance: None,
+            cancel_on_touch_outside: false,
         };
         let (sender, receiver) = oneshot::channel();
         let window = self
