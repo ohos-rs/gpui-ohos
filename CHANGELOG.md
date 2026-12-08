@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.0.1-beta.3
+
+### Fixed
+
+- Omit the optional `VK_EXT_robustness2` device extension on Huawei Maleoon Vulkan adapters (`vendor=0x19e5` or adapter/driver name matching `maleoon`) alongside `VK_KHR_external_memory_fd`, and recompute `device_features` from the filtered extension list so `VkDeviceCreateInfo.pNext` stays spec-compliant, preventing a `vkCreateDescriptorSetLayout` SIGSEGV on Maleoon 935 devices (#30).
+
 ## 0.0.1-beta.2
 
 ### Changed
