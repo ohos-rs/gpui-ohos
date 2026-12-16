@@ -1,7 +1,7 @@
 use gpui_ohos::{
-    ClipboardEntry, ClipboardItem, ClipboardString, Context, Empty, ExternalDragPayload,
-    ExternalPaths, FileDragPaths, Image, ImageFormat, MouseButton, PromptButton, PromptLevel,
-    Render, ResizeEdge, Window, div, prelude::*, px, rgb,
+    div, prelude::*, px, rgb, ClipboardEntry, ClipboardItem, ClipboardString, Context, Empty,
+    ExternalDragPayload, ExternalPaths, FileDragPaths, Image, ImageFormat, MouseButton,
+    PromptButton, PromptLevel, Render, ResizeEdge, Window,
 };
 use openharmony_ability::OpenHarmonyApp;
 use openharmony_ability_plugin_permission::PermissionExt as _;

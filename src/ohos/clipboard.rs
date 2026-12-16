@@ -10,10 +10,10 @@ use crate::{
 };
 use anyhow::Result;
 use futures::{
-    FutureExt,
     channel::oneshot,
     future::{LocalBoxFuture, Shared},
     lock::Mutex,
+    FutureExt,
 };
 use openharmony_ability::OpenHarmonyApp;
 use openharmony_ability_plugin_clipboard::{
@@ -28,6 +28,7 @@ type PendingClipboardWrite = Rc<RefCell<Option<(u64, Option<ClipboardItem>)>>>;
 #[derive(Clone)]
 pub(crate) struct OhosClipboard {
     app: Rc<RefCell<Option<OpenHarmonyApp>>>,
+    client: ClipboardClient,
     foreground_executor: ForegroundExecutor,
     background_executor: BackgroundExecutor,
     cache: CachedClipboardItem,
@@ -44,8 +45,12 @@ impl OhosClipboard {
         foreground_executor: ForegroundExecutor,
         background_executor: BackgroundExecutor,
     ) -> Self {
+        let client = ClipboardClient::default()
+            .with_metadata_mime_type(METADATA_MIME)
+            .expect("valid GPUI clipboard metadata MIME type");
         Self {
             app,
+            client,
             foreground_executor,
             background_executor,
             cache: Rc::new(RefCell::new(None)),
@@ -57,9 +62,17 @@ impl OhosClipboard {
         }
     }
 
-    fn revision(app: &OpenHarmonyApp) -> Option<u32> {
+    fn revision(&self) -> Option<u32> {
+        let app = self.app.borrow();
+        let app = app.as_ref()?;
         match app.registered_plugin::<ClipboardBridgePlugin>() {
-            Ok(Some(plugin)) => query_revision(&plugin),
+            Ok(Some(_)) => match self.client.revision() {
+                Ok(revision) => Some(revision),
+                Err(error) => {
+                    log::warn!("OHOS clipboard cache disabled for this query: {error}");
+                    None
+                }
+            },
             Ok(None) => {
                 log::warn!("OHOS clipboard cache unavailable: plugin is not registered");
                 None
@@ -95,7 +108,7 @@ impl OhosClipboard {
         if self.pending_write_item.borrow().is_some() {
             return;
         }
-        let revision = self.app.borrow().as_ref().and_then(Self::revision);
+        let revision = self.revision();
         if let Some(revision) = revision {
             if self
                 .cache
@@ -116,7 +129,7 @@ impl OhosClipboard {
         if let Some((_, item)) = self.pending_write_item.borrow().as_ref() {
             return item.clone();
         }
-        let revision = self.app.borrow().as_ref().and_then(Self::revision);
+        let revision = self.revision();
         if let Some((cached_revision, item)) = self.cache.borrow().as_ref() {
             if Some(*cached_revision) == revision {
                 return item.clone();
@@ -133,19 +146,14 @@ impl OhosClipboard {
         let Some(app) = self.app.borrow().clone() else {
             return Task::ready(Err(ClipboardReadError::Unavailable));
         };
-        let client = match ClipboardClient::new(&app)
-            .and_then(|client| client.with_metadata_mime_type(METADATA_MIME))
-        {
-            Ok(client) => client,
-            Err(error) => return Task::ready(Err(read_error(error))),
-        };
-        let plugin = match app.registered_plugin::<ClipboardBridgePlugin>() {
-            Ok(plugin) => plugin,
+        let has_plugin = match app.registered_plugin::<ClipboardBridgePlugin>() {
+            Ok(plugin) => plugin.is_some(),
             Err(error) => {
                 log::warn!("Failed to query OHOS clipboard plugin: {error}");
                 return Task::ready(Err(ClipboardReadError::Unavailable));
             }
         };
+        let client = self.client.clone();
         let pending_write = self.write_tail.borrow().clone();
         let clipboard = self.clone();
         let operation = self.next_operation();
@@ -164,9 +172,9 @@ impl OhosClipboard {
                 let result = clipboard
                     .background_executor
                     .spawn(async move {
-                        let before = plugin.as_deref().and_then(query_revision);
+                        let before = has_plugin.then(|| query_revision(&client)).flatten();
                         let records = client.read_records().await.map_err(read_error)?;
-                        let after = plugin.as_deref().and_then(query_revision);
+                        let after = has_plugin.then(|| query_revision(&client)).flatten();
                         Ok((records, before.filter(|before| Some(*before) == after)))
                     })
                     .await;
@@ -226,12 +234,7 @@ impl OhosClipboard {
         let Some(app) = self.app.borrow().clone() else {
             return Task::ready(Err(anyhow::anyhow!("Clipboard is unavailable")));
         };
-        let client = match ClipboardClient::new(&app)
-            .and_then(|client| client.with_metadata_mime_type(METADATA_MIME))
-        {
-            Ok(client) => client,
-            Err(error) => return Task::ready(Err(error.into())),
-        };
+        let client = self.client.clone();
         let mut records = Vec::new();
         for entry in item.entries() {
             match entry {
@@ -263,10 +266,11 @@ impl OhosClipboard {
                 }
             }
         }
-        let plugin = app
+        let has_plugin = app
             .registered_plugin::<ClipboardBridgePlugin>()
             .ok()
-            .flatten();
+            .flatten()
+            .is_some();
         let cached_item = (!item.entries().is_empty()).then(|| item.clone());
         let clipboard = self.clone();
         let operation = self.next_operation();
@@ -294,7 +298,7 @@ impl OhosClipboard {
                         } else {
                             client.write_records(records).await?;
                         }
-                        let after = plugin.as_deref().and_then(query_revision);
+                        let after = has_plugin.then(|| query_revision(&client)).flatten();
                         Ok::<_, ClipboardError>(after)
                     })
                     .await;
@@ -330,8 +334,8 @@ impl OhosClipboard {
     }
 }
 
-fn query_revision(plugin: &ClipboardBridgePlugin) -> Option<u32> {
-    match plugin.revision() {
+fn query_revision(client: &ClipboardClient) -> Option<u32> {
+    match client.revision() {
         Ok(revision) => Some(revision),
         Err(error) => {
             log::warn!("OHOS clipboard cache disabled for this query: {error}");

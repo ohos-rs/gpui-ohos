@@ -14,8 +14,8 @@
 use gpui::{Rgba, Scene, SceneLayers, TileCoord};
 
 use crate::ohos::wgpu_renderer::fast::frame::{
-    DrawGraph, FrameState, FrameTarget, PathBatch, PathTargets, PathUpload, SceneDraw, SceneUpload,
-    draw_scene,
+    draw_scene, DrawGraph, FrameState, FrameTarget, PathBatch, PathTargets, PathUpload, SceneDraw,
+    SceneUpload,
 };
 
 /// A tile to rasterize this frame, with the part of its layer's content

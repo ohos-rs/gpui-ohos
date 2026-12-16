@@ -9,10 +9,6 @@ export interface PermissionResponsePayload {
   codes: Array<number>
 }
 
-export interface UrlOpenFileRequest {
-  uri: string
-}
-
 export interface UrlOpenRequest {
   url: string
 }
@@ -21,53 +17,12 @@ export interface UrlOpenResponse {
   accepted: boolean
 }
 
-/**
-  * Reveal-in-directory request.
-  *
-  * `path` is the **absolute real filesystem path** of the directory to reveal
-  * (the file's parent), e.g. `/storage/media/100/local/files/Docs/IDEProjects`.
-  * NOT a `file://` URI — the ArkTS side maps the real path to the file-manager
-  * virtual uri and builds the explicit Want. Sandbox or unmappable-prefix
-  * paths are rejected ArkTS-side with a documented platform-limitation error.
-  */
-export interface UrlRevealRequest {
-  path: string
-}
-
 export interface UrlSchemeRequest {
   scheme: string
 }
 
 export interface UrlSchemeResponse {
   declared: boolean
-}
-
-/**
-  * One exact representation. Text/HTML must be UTF-8 without embedded NUL;
-  * other formats are opaque bytes and cannot be empty on the native API.
-  */
-export interface ClipboardMimeContent {
-  mime: string
-  data: Array<number>
-}
-
-export interface ClipboardReadContentResponse {
-  text?: string
-  png?: Array<number>
-  uris: Array<string>
-}
-
-export interface ClipboardReadMimeResponse {
-  contents: Array<ClipboardMimeContent>
-  available: Array<string>
-}
-
-/** A convenience projection of one record. Use `read_mime` for all representations. */
-export interface ClipboardRecord {
-  text?: string
-  metadata?: string
-  encodedImage?: Array<number>
-  uri?: string
 }
 
 /**
@@ -104,8 +59,28 @@ export interface FileIconRequest {
   sizePx: number
 }
 
+/** Raw binary PNG icon bytes (zero Base64). */
 export interface FileIconResponse {
-  pngBase64: string
+  png: Uint8Array
+}
+
+export interface FilesAcknowledgement {
+  accepted: boolean
+}
+
+export interface OpenFileRequest {
+  uri: string
+}
+
+/**
+  * Reveal-in-directory request.
+  *
+  * `path` is the **absolute real filesystem path** of the directory to reveal
+  * (the file's parent), e.g. `/storage/media/100/local/files/Docs/IDEProjects`.
+  * Supported on `2in1`/`pc` desktop devices only.
+  */
+export interface RevealInDirRequest {
+  path: string
 }
 
 export interface TrashItemRequest {
@@ -143,14 +118,26 @@ export interface AbilityInitConfiguration {
 }
 
 export interface AbilityInitContext {
+  /** HAP-module-scoped sandbox files directory (`UIAbilityContext.filesDir`). */
   basePath?: string
+  /** HAP-module-scoped sandbox cache directory (`UIAbilityContext.cacheDir`). */
+  cachePath?: string
+  /** HAP-module-scoped sandbox temporary directory (`UIAbilityContext.tempDir`). */
+  tempPath?: string
+  /** HAP-module-scoped sandbox preferences directory (`UIAbilityContext.preferencesDir`). */
   prefPath?: string
   preferredLocales?: string
   moduleName?: string
+  /**
+    * HAP module name (`currentHapModuleInfo.name`, e.g. `entry_desktop`),
+    * distinct from [`Self::module_name`] (which carries the `.so` library name).
+    */
+  hapModuleName?: string
   configuration?: AbilityInitConfiguration
 }
 
 export interface ApplicationLifecycle {
+  isDesktop: boolean
   bridgePlugins: Array<BridgePluginDeclaration>
   environmentCallback: EnvironmentCallback
   windowStageEventCallback: WindowStageEventCallback
@@ -169,13 +156,31 @@ export interface BridgePluginDeclaration {
   requires: Array<string>
 }
 
+/** One display's position in physical pixels and supported refresh rates, as pushed by ArkTS. */
+export interface DisplayPosition {
+  id: number
+  x: number
+  y: number
+  supportedRefreshRates?: Array<number>
+}
+
 export interface EnvironmentCallback {
   onConfigurationUpdated: () => void
   onMemoryLevel: (arg: number) => void
+  /**
+    * Invoked with the current multi-display layout (`[{ id, x, y }]`) when
+    * display listeners are registered and on display `add`/`remove`/`change`.
+    */
+  onDisplayLayoutChange: (arg: Array<DisplayPosition>) => void
 }
 
 export interface KeyboardCallback {
   onKeyboardHeightChange: (arg: number) => void
+  /**
+    * ArkTS pre-IME key forward with `{ keyCode, action, deviceId }`
+    * (`action`: 0 = Down, 1 = Up).
+    */
+  onKeyEvent: (arg: object) => void
 }
 
 /** Identifies a ready FrameNode. Decoding never attaches it. */
@@ -223,88 +228,62 @@ export interface NodeMountIntoRootRequest {
   handle: number
 }
 
+/** One typed scalar entry extracted from an OpenHarmony `Want.parameters` record. */
+export interface WantParameterEntry {
+  key: string
+  stringValue?: string
+  numberValue?: number
+  booleanValue?: boolean
+}
+
 export interface WindowStageEventCallback {
-  onWindowStageCreate: () => void
+  onWindowStageCreate: (arg: number | undefined | null) => boolean
   onWindowStageDestroy: () => void
   onAbilityCreate: (arg: string) => void
   onAbilityDestroy: () => void
-  onAbilitySaveState: () => void
-  onAbilityRestoreState: () => void
+  onAbilitySaveState: () => string
   onWindowStageEvent: (arg: number) => void
   onWindowSizeChange: (arg: object) => void
   onWindowRectChange: (arg: object) => void
   onWindowFocusChange: (arg: object) => void
   onAvoidAreaChange: (arg: object) => void
+  /**
+    * Settles a pending [`OpenHarmonyApp::create_os_window`] entry
+    * (`(windowId, registered, nativeWindowId?)`). Returns `true` when passive
+    * `api-15` native mouse observation is active for `windowId`.
+    */
+  onFloatWindowRegistered: (arg0: number, arg1: boolean, arg2?: number | undefined | null) => boolean
+  /**
+    * Whether a pre-allocated [`OpenHarmonyApp::create_os_window`] entry is still
+    * awaiting ArkTS `ManagedWindowCreator.createSubWindow` intake.
+    */
+  onIsWindowIntakePending: (arg: number) => boolean
+  /**
+    * Marks ArkTS `ManagedWindowCreator.createSubWindow` intake complete for `windowId`
+    * without settling full window creation readiness.
+    */
+  onWindowIntakeComplete: (arg: number) => void
+  /**
+    * Prunes per-window caches and emits [`Event::SubWindowClosed`] when a
+    * non-main window (`windowId > 0`) closes.
+    */
+  onSubWindowClosed: (arg: number) => void
+  /** Dispatches [`Event::WindowCloseRequested`] before ArkTS destroys a window. */
+  onWindowCloseRequested: (arg: number) => void
+  /** Dispatches [`Event::WindowStatusChanged`] (`(windowId, status)`). */
+  onWindowStatusChange: (arg0: number, arg1: number) => void
+  /** Feeds screen-global `vp` cursor position on API 12 fallback paths. */
+  onCursorMove: (arg0: number, arg1: number) => void
+  /** Reads the pre-registered source-side continuation snapshot for `onContinue`. */
+  onReadContinueSnapshot: () => string
   onNewWant: (arg: object) => void
   onAbilityCreateWithWant: (arg: object) => void
+  /**
+    * PC/2in1 pre-close probe (`UIAbility.onPrepareToTerminateAsync`). Returns
+    * `true` to cancel termination, `false` to allow it.
+    */
+  onPrepareToTerminate: () => boolean
 }
-
-/**
-  * Reads the last windowId reported by a subsequent instance. Returns -1 if no
-  * subsequent instance has registered yet. Used by automated tests.
-  */
-export declare function getLastUiAbilityWindowId(): number
-
-export declare function isDesktopDevice(): boolean
-
-/**
-  * NAPI function called from ArkTS to request a window close.
-  * This queues the OHOS window ID for processing by the Rust event loop,
-  * ensuring proper lifecycle events (close-requested, destroyed) are emitted.
-  *
-  * Timing: ArkTS calls this synchronously before `destroyWindow()` (async).
-  * The Rust event loop drains the queue at the start of the next iteration,
-  * processing window IDs before the async OHOS destruction completes.
-  * The Rust side only uses the ID to look up the matching window —
-  * it never accesses the OHOS window object directly, so destroyed windows are safe.
-  */
-export declare function notifyWindowClose(windowId: number): void
-
-/**
-  * NAPI function called from ArkTS `windowStatusChange` callbacks to report a
-  * window status change. Queues (window_id, status) for the Rust event loop.
-  *
-  * `status` is the raw OHOS `WindowStatusType` value (transparently forwarded):
-  * FULL_SCREEN=1, MAXIMIZE=2, MINIMIZE=3, FLOATING=4, SPLIT_SCREEN=5.
-  * Semantic decoding happens on the tao side (`apply_window_status`); this layer
-  * only transports the integer.
-  */
-export declare function notifyWindowStatus(windowId: number, status: number): void
-
-/**
-  * NAPI function called from the ArkTS `onContinue` lifecycle callback to
-  * synchronously read the source-side continuation snapshot (pre-registered
-  * via `setContinuationData`). `onContinue` is a synchronous callback, so the
-  * read must be a plain NAPI call — no Promise, no bridge round-trip. Empty
-  * string means "nothing registered" (the caller refuses with MISMATCH).
-  */
-export declare function readContinueSnapshot(): string
-
-/**
-  * Register the ArkTS `createSubWindow` wrapper as a ThreadsafeFunction.
-  *
-  * Called from `ProcessInitializer.initialize()` after native modules are loaded.
-  * The ArkTS wrapper is an arrow function that captures `WindowManager.getInstance()`
-  * and calls `createSubWindow(config)`, returning a `Promise<number>`.
-  *
-  * After registration, `create_os_window` can fire-and-forget sub-window creation
-  * from any thread (TSFN is threadsafe).
-  */
-export declare function registerCreateSubWindowTsfn(createFn: (config: ESObject) => Promise<number>): void
-
-/**
-  * NAPI: Called by the new EntryAbility instance's `onWindowStageCreate` (via
-  * ArkTS `WindowManager.registerUIAbilityStage`) to report the windowId
-  * it received from want.parameters. Records the id globally so automated tests
-  * can poll `get_last_ui_ability_window_id` and verify want-parameter forwarding.
-  */
-export declare function registerUiAbilityStage(windowId: number): void
-
-/**
-  * NAPI function called from the ArkTS `onMouse` handler (Move/Press) to
-  * update the tracked cursor position. Coordinates are MainPage-relative vp.
-  */
-export declare function updateCursorPosition(x: number, y: number): void
 
 export interface AvailableArea {
   left: number
@@ -455,7 +434,7 @@ export interface SetNowPlayingRequest {
   title: string
   artist: string
   album: string
-  artwork?: Array<number>
+  artwork?: Uint8Array
   state: string
   durationMs: number
   positionMs: number
@@ -537,8 +516,8 @@ export interface ShowNotificationRequest {
   silent?: boolean
   group?: string
   senderName?: string
-  image?: Array<number>
-  avatar?: Array<number>
+  image?: Uint8Array
+  avatar?: Uint8Array
   slot?: string
 }
 
@@ -568,22 +547,18 @@ export interface MenuCommandItem {
   enabled: boolean
 }
 
-export interface MenuItemData {
+export interface MenuItemWire {
   id: string
   type: string
   text?: string
   enabled?: boolean
   accelerator?: string
-  /**
-    * Show the chord while the native renderer owns key dispatch and context.
-    * Missing/false retains ordinary native menu accelerator handling.
-    */
   acceleratorDisplayOnly?: boolean
   predefinedType?: string
   checked?: boolean
-  icon?: string
+  icon?: Uint8Array
   nativeIcon?: string
-  submenuItems?: Array<MenuItemData>
+  submenuItems?: Array<MenuItemWire>
   aboutMetadata?: AboutMetadataData
 }
 
@@ -610,9 +585,8 @@ export interface MenuPopupMenubarRequest {
   restoreFocusId?: string
 }
 
-export interface MenuPopupRequest {
-  /** Serialized `Vec<MenuItemData>` JSON. */
-  jsonData: string
+export interface MenuPopupWireRequest {
+  items: Array<MenuItemWire>
   x?: number
   y?: number
   windowId: string
@@ -623,9 +597,8 @@ export interface MenuPredefinedRequest {
   windowId?: string
 }
 
-export interface MenuSetMenubarRequest {
-  /** Serialized `Vec<MenuItemData>` JSON. */
-  jsonData: string
+export interface MenuSetMenubarWireRequest {
+  items: Array<MenuItemWire>
   windowId: string
 }
 
@@ -636,6 +609,7 @@ export interface MenuSetVisibleRequest {
 
 export interface AvoidAreaRequest {
   areaType: number
+  windowId?: number
 }
 
 export interface AvoidAreaResponse {
@@ -711,6 +685,17 @@ export interface WindowBlurRequest {
   radius: number
 }
 
+/**
+  * On-demand client-area geometry snapshot for one window in physical px:
+  * `window_rect` (WM outer rect) and `client_rect` (window-relative client area
+  * deducting both OS system decorations and any currently visible framework
+  * `FloatPage` title bar, while keeping client-area shell slots inside).
+  */
+export interface WindowClientRectsResponse {
+  windowRect: RawRect
+  clientRect: RawRect
+}
+
 export interface WindowCloseRequested {
   windowId: number
 }
@@ -722,24 +707,6 @@ export interface WindowCloseResponse {
 export interface WindowColorRequest {
   windowId: number
   color: number
-}
-
-export interface WindowCreateRequest {
-  name: string
-  width: number
-  height: number
-  x: number
-  y: number
-  /** Whether to show window decorations (title bar, drag area, close button). */
-  decorations: boolean
-  /** Fully transparent window background. */
-  transparent: boolean
-  /** Window background color in 0xAARRGGBB format; ignored when `transparent` is true. */
-  backgroundColor?: number
-}
-
-export interface WindowCreateResponse {
-  windowId: number
 }
 
 export interface WindowDecorationsRequest {
@@ -779,7 +746,10 @@ export interface WindowFullscreenRequest {
   on: boolean
 }
 
-/** Main Ability window/task icon. An empty image restores the packaged Ability icon. */
+/**
+  * UIAbility window/task icon (root window `0` or an independent `NativeWindowAbility` window).
+  * An empty image restores the packaged Ability icon.
+  */
 export interface WindowIconRequest {
   windowId: number
   rgba: Array<number>
@@ -855,10 +825,25 @@ export interface WindowPromptRequest {
   cancelIndex?: number
   /** Also allow mask taps to select `cancel_index`. Requires a cancel index. */
   cancelOnTouchOutside: boolean
+  /** Optional window-local `vp` X anchor coordinate for a compact context menu. */
+  x?: number
+  /** Optional window-local `vp` Y anchor coordinate for a compact context menu. */
+  y?: number
 }
 
 export interface WindowPromptResponse {
   index: number
+}
+
+/**
+  * Atomic geometry snapshot for one window from `win.getWindowProperties()`:
+  * `window_rect` (WM outer rect) and `drawable_rect` (raw OS window-relative
+  * drawable rect, deducting system container-modal decorations only), both in
+  * physical px.
+  */
+export interface WindowRectsResponse {
+  windowRect: RawRect
+  drawableRect: RawRect
 }
 
 export interface WindowResizeRequest {
@@ -948,9 +933,27 @@ export interface RestartResponse {
   accepted: boolean
 }
 
+/** ArkTS -> Rust completion event for a request-tracked deferred `setColorMode`. */
+export interface SetColorModeCompletedEvent {
+  /** Request id matching [`SetColorModeRequest::request_id`]. */
+  requestId: number
+  /** `true` when `applicationContext.setColorMode` succeeded without throwing. */
+  success: boolean
+  /** Platform error code when `success == false` (`0` otherwise). */
+  code: number
+  /** Platform error message when `success == false` (empty otherwise). */
+  message: string
+}
+
 export interface SetColorModeRequest {
-  /** 0 = Dark, 1 = Light, 2 = NoSet (follow system). */
+  /** `0 = Dark`, `1 = Light`, `2 = NoSet` (follow system). */
   colorMode: number
+  /**
+    * Optional correlation id for [`AppControlClient::set_color_mode`]. When
+    * present, ArkTS reports the deferred `setColorMode` execution result back
+    * through `set-color-mode-completed`.
+    */
+  requestId?: number
 }
 
 export interface SetColorModeResponse {
@@ -985,8 +988,6 @@ export declare function disposeBridge(bridgeOwner: string): void
 export declare function disposeRender(renderOwner: string): void
 
 export declare function init(bindings: object, bridgeOwner: string, context?: AbilityInitContext): ApplicationLifecycle
-
-export declare function notifyNativeWindowClose(windowId: number): void
 
 export declare function onBackPressIntercept(): boolean
 

@@ -18,9 +18,9 @@ log = "0.4"
 ohos-hilog-binding = { version = "0.2.6", features = ["log"] }
 napi-derive-ohos = "=1.2.0"
 napi-ohos = "=1.2.0"
-openharmony-ability = "1.0.0-beta.6"
-openharmony-ability-derive = "1.0.0-beta.5"
-openharmony-ability-plugin-permission = "1.0.0-beta.6"
+openharmony-ability = "1.0.0-beta.8"
+openharmony-ability-derive = "1.0.0-beta.7"
+openharmony-ability-plugin-permission = "1.0.0-beta.8"
 
 [features]
 default = ["api-26"]

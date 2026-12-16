@@ -1,4 +1,4 @@
-use gpui::{Point, ScrollDelta, TouchPhase, px};
+use gpui::{px, Point, ScrollDelta, TouchPhase};
 
 #[cfg(feature = "native-input")]
 use super::scroll_input::{NativeScrollDelta, NativeScrollScope};

@@ -140,21 +140,17 @@ fn window_uploads_update_clipped_pixels_and_release_textures(cx: &mut gpui::Test
                     8,
                 )
                 .unwrap();
-            assert!(
-                window
-                    .update_dynamic_texture(
-                        texture,
-                        Bounds::new(point(DevicePixels(3), DevicePixels(3)), device_size(2, 2)),
-                        &[0; 16],
-                        8
-                    )
-                    .is_err()
-            );
-            assert!(
-                window
-                    .create_dynamic_texture(device_size(i32::MAX, 1), &[0; 4], 4)
-                    .is_err()
-            );
+            assert!(window
+                .update_dynamic_texture(
+                    texture,
+                    Bounds::new(point(DevicePixels(3), DevicePixels(3)), device_size(2, 2)),
+                    &[0; 16],
+                    8
+                )
+                .is_err());
+            assert!(window
+                .create_dynamic_texture(device_size(i32::MAX, 1), &[0; 4], 4)
+                .is_err());
         })
         .unwrap();
 
@@ -185,16 +181,14 @@ fn window_uploads_update_clipped_pixels_and_release_textures(cx: &mut gpui::Test
             assert!(harness.dynamic_textures.view(texture.id()).is_none());
             let removed = harness.render(window.painted_scene(), extent, rgba(0xffffffff));
             assert_pixel(&removed, side, 16 * scale, 16 * scale, [255; 4]);
-            assert!(
-                window
-                    .update_dynamic_texture(
-                        texture,
-                        Bounds::new(point(DevicePixels(0), DevicePixels(0)), device_size(1, 1)),
-                        &[0; 4],
-                        4
-                    )
-                    .is_err()
-            );
+            assert!(window
+                .update_dynamic_texture(
+                    texture,
+                    Bounds::new(point(DevicePixels(0), DevicePixels(0)), device_size(1, 1)),
+                    &[0; 4],
+                    4
+                )
+                .is_err());
             window.remove_dynamic_texture(texture);
         })
         .unwrap();
@@ -255,32 +249,26 @@ fn texture_updates_reach_each_device_and_survive_context_recreation() {
             &[255, 0, 0, 255],
         )
         .unwrap();
-    assert!(
-        first
-            .uploads
-            .update_texture(
-                texture.id(),
-                Bounds::new(point(DevicePixels(4), DevicePixels(0)), device_size(1, 1)),
-                &[0; 4]
-            )
-            .is_err()
-    );
-    assert!(
-        first
-            .uploads
-            .update_texture(
-                texture.id(),
-                Bounds::new(point(DevicePixels(0), DevicePixels(0)), device_size(1, 1)),
-                &[0; 3]
-            )
-            .is_err()
-    );
-    assert!(
-        first
-            .uploads
-            .create_texture(texture.id(), device_size(4, 4), &[0; 64])
-            .is_err()
-    );
+    assert!(first
+        .uploads
+        .update_texture(
+            texture.id(),
+            Bounds::new(point(DevicePixels(4), DevicePixels(0)), device_size(1, 1)),
+            &[0; 4]
+        )
+        .is_err());
+    assert!(first
+        .uploads
+        .update_texture(
+            texture.id(),
+            Bounds::new(point(DevicePixels(0), DevicePixels(0)), device_size(1, 1)),
+            &[0; 3]
+        )
+        .is_err());
+    assert!(first
+        .uploads
+        .create_texture(texture.id(), device_size(4, 4), &[0; 64])
+        .is_err());
     let after = first.render(&scene, extent, rgba(0xffffffff));
     assert_eq!(old_view, first.dynamic_textures.view(texture.id()).unwrap());
     assert_ne!(before, after);

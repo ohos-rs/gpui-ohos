@@ -13,22 +13,22 @@ use anyhow::Result;
 use futures::channel::oneshot;
 use ohos_accessibility_binding::Provider;
 use openharmony_ability::{
-    ArkUiInputEvent, AvoidAreaType, Event, ImeEvent, InputEvent, OpenHarmonyApp, PointerInputData,
-    XComponentInputEvent,
-    arkui::arkui_input_binding::{UIInputAction, UIInputEvent, UIInputSourceType, UIInputToolType},
+    arkui::arkui_input_binding::{UIInputAction, UIInputSourceType, UIInputToolType},
     arkui::component::attribute::{ArkUIAttributeBasic, ArkUICommonAttribute},
     ime::{
-        Action as ImeAction, Direction as ImeDirection, EnterKey, IME, ImeResult, InputType,
-        Rect as ImeCursorRect, TextState,
+        Action as ImeAction, Direction as ImeDirection, EnterKey, ImeResult, InputType,
+        Rect as ImeCursorRect, TextState, IME,
     },
     xcomponent::{
         Action as KeyAction, MouseAction, MouseButton as OhosMouseButton,
-        TouchEvent as OhosTouchEvent, TouchEventData, TouchPointData, TouchPointTool,
+        TouchEvent as OhosTouchEvent, TouchPointData,
     },
+    ArkUiInputEvent, AvoidAreaType, Event, ImeEvent, InputEvent, OpenHarmonyApp, PointerInputData,
+    TouchInputData, XComponentInputEvent,
 };
 use openharmony_ability_plugin_menu::{MenuClient, MenuCommandItem, MenuPopupCommandsRequest};
 use openharmony_ability_plugin_window::{
-    WindowClient, WindowCloseSubscription, WindowMoveSubscription, on_window_close_requested,
+    on_window_close_requested, WindowClient, WindowCloseSubscription, WindowMoveSubscription,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use rustc_hash::FxHashMap;
@@ -44,15 +44,15 @@ use super::wgpu_context::WgpuContext;
 use super::wgpu_renderer::{WgpuRenderer, WgpuSurfaceConfig};
 use super::{mouse_buttons::MouseButtons, scroll_packet::ScrollPacket};
 use crate::{
-    A11yCallbacks, AnyWindowHandle, Bounds, Capslock, Corners, CursorStyle, DevicePixels, Edges,
-    ForegroundExecutor, FrameRequestSource, GestureTuning, GpuSpecs, KeyDownEvent, Keystroke,
-    Modifiers, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
-    NavigationDirection, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
-    PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
-    ResizeEdge, Scene, ScrollDelta, ScrollEvent, ScrollSource, Size, Task, TextInputAction,
-    TextInputConfiguration, TextInputStateChange, TouchEvent, TouchId, TouchPhase,
+    accesskit, point, px, size, A11yCallbacks, AnyWindowHandle, Bounds, Capslock, Corners,
+    CursorStyle, DevicePixels, Edges, ForegroundExecutor, FrameRequestSource, GestureTuning,
+    GpuSpecs, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformAtlas, PlatformDisplay,
+    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
+    RequestFrameOptions, ResizeEdge, Scene, ScrollDelta, ScrollEvent, ScrollSource, Size, Task,
+    TextInputAction, TextInputConfiguration, TextInputStateChange, TouchEvent, TouchId, TouchPhase,
     WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls,
-    WindowDecorations, WindowInsets, WindowParams, WindowVisibility, accesskit, point, px, size,
+    WindowDecorations, WindowInsets, WindowParams, WindowVisibility,
 };
 
 pub(crate) type BackHandler = Rc<RefCell<Option<Box<dyn FnMut()>>>>;
@@ -1068,7 +1068,7 @@ impl OhosWindow {
             screen_position
         };
         let position = self.point_from_device_pixels(x, y);
-        if phase == TouchPhase::Started {
+        if matches!(phase, TouchPhase::Started | TouchPhase::Moved) {
             self.native_pointer_id.set(Some(raw_id));
         }
         let id = if phase == TouchPhase::Started {
@@ -1254,10 +1254,7 @@ impl OhosWindow {
         targets_text_input
     }
 
-    fn dispatch_raw_touch_data(&self, event: &TouchEventData, point: &TouchPointData) {
-        if point.event_tool_type == TouchPointTool::Mouse {
-            return;
-        }
+    fn dispatch_raw_touch_data(&self, event: &TouchInputData, point: &TouchPointData) {
         let phase = match event.event_type {
             OhosTouchEvent::Down => TouchPhase::Started,
             OhosTouchEvent::Move => TouchPhase::Moved,
@@ -1275,15 +1272,7 @@ impl OhosWindow {
         );
     }
 
-    fn dispatch_raw_touch_event(&self, event: &TouchEventData) {
-        if !event.touch_points.is_empty()
-            && event
-                .touch_points
-                .iter()
-                .all(|point| point.event_tool_type == TouchPointTool::Mouse)
-        {
-            return;
-        }
+    fn dispatch_raw_touch_event(&self, event: &TouchInputData) {
         match event.event_type {
             OhosTouchEvent::Move | OhosTouchEvent::Cancel if !event.touch_points.is_empty() => {
                 for point in &event.touch_points {
@@ -2878,7 +2867,7 @@ impl OhosWindow {
                 self.set_appearance(appearance);
                 self.refresh_display();
             }
-            Event::WindowDestroy => {
+            Event::WindowDestroy { window_id } if *window_id == self.window_id => {
                 self.cancel_keyboard_retry();
                 if self.closed.replace(true) {
                     return;
@@ -3003,9 +2992,6 @@ impl OhosWindow {
             InputEvent::XComponent(XComponentInputEvent::Touch(event)) => {
                 event.event_type == OhosTouchEvent::Down
             }
-            InputEvent::ArkUi(ArkUiInputEvent::Pointer(event)) => {
-                event.action == UIInputAction::Down
-            }
             _ => false,
         };
         if pointer_activation {
@@ -3115,6 +3101,8 @@ impl OhosWindow {
                 self.schedule_ime_text_update();
             }
             InputEvent::XComponent(XComponentInputEvent::Mouse(mouse_event)) => {
+                self.native_pointer_id
+                    .set(mouse_event.pointer_id.or(Some(0)));
                 if mouse_event.action == MouseAction::Press
                     && mouse_event.screen_x.is_finite()
                     && mouse_event.screen_y.is_finite()
@@ -3215,6 +3203,17 @@ impl OhosWindow {
                         }
                     }
                     MouseAction::Move => {
+                        // Releases and hover exits can both be absent outside a native
+                        // window. Reconcile buttons before using re-entry coordinates.
+                        if mouse_event.buttons_pressed == Some(false) {
+                            if self.pressed_mouse_button.get().first().is_some() {
+                                self.cancel_mouse_input();
+                            }
+                        } else if mouse_event.screen_x.is_finite()
+                            && mouse_event.screen_y.is_finite()
+                        {
+                            self.record_screen_pointer(mouse_event.screen_x, mouse_event.screen_y);
+                        }
                         self.restore_cursor_after_move();
                         if self.manipulation.get().is_some() {
                             return;
@@ -3237,30 +3236,6 @@ impl OhosWindow {
             }
             InputEvent::XComponent(XComponentInputEvent::Hover(hovered)) => {
                 self.set_hovered(*hovered);
-            }
-            InputEvent::ArkUi(ArkUiInputEvent::Pointer(pointer)) => {
-                if pointer.event_type == UIInputEvent::Touch
-                    && (pointer.source_type == UIInputSourceType::Mouse
-                        || pointer.tool_type == UIInputToolType::Mouse)
-                {
-                    return;
-                }
-                if let Some(id) = pointer.pointer_id {
-                    self.native_pointer_id.set(Some(id));
-                }
-                if pointer.source_type == UIInputSourceType::Mouse
-                    && pointer.action == UIInputAction::Move
-                {
-                    // Releases and hover exits can both be absent outside a native
-                    // window. Reconcile buttons before using re-entry coordinates.
-                    if pointer.mouse_buttons_pressed == Some(false) {
-                        if self.pressed_mouse_button.get().first().is_some() {
-                            self.cancel_mouse_input();
-                        }
-                    } else {
-                        self.record_screen_pointer(pointer.display_x, pointer.display_y);
-                    }
-                }
             }
             InputEvent::ArkUi(ArkUiInputEvent::Drag(drag)) => {
                 self.dispatch_file_drop(drag);
@@ -3290,11 +3265,6 @@ impl OhosWindow {
             InputEvent::ArkUi(ArkUiInputEvent::Gesture(
                 openharmony_ability::GestureEvent::Pan(pan),
             )) => {
-                if pan.pointer.source_type == UIInputSourceType::Mouse
-                    || pan.pointer.tool_type == UIInputToolType::Mouse
-                {
-                    return;
-                }
                 let phase = match pan.phase {
                     openharmony_ability::GesturePhase::Start => TouchPhase::Started,
                     openharmony_ability::GesturePhase::Update => TouchPhase::Moved,
@@ -4328,6 +4298,8 @@ impl PlatformWindow for OhosWindow {
                 .position(PromptButton::is_cancel)
                 .map(|index| index as u32),
             cancel_on_touch_outside: false,
+            x: None,
+            y: None,
         };
         let (sender, receiver) = oneshot::channel();
         let window = self

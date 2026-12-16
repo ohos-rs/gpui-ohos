@@ -5,18 +5,18 @@ use std::{
     cell::RefCell,
     rc::Rc,
     sync::{
-        Arc,
         atomic::{AtomicUsize, Ordering},
+        Arc,
     },
     time::Duration,
 };
 
 use gpui_ohos::{
-    App, AppContext, Application, ApplicationHandle, Bounds, ClipboardItem, Context, Image,
-    ImageFormat, IntoElement, KeyBinding, Menu, MenuItem, PathBuilder, PathPromptOptions, Render,
-    SystemNotification, SystemNotificationAction, WeakEntity, Window, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowId, WindowOptions, actions, canvas, div, img,
-    linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba, size,
+    actions, canvas, div, img, linear_color_stop, linear_gradient, point, prelude::*, px, rgb,
+    rgba, size, App, AppContext, Application, ApplicationHandle, Bounds, ClipboardItem, Context,
+    Image, ImageFormat, IntoElement, KeyBinding, Menu, MenuItem, PathBuilder, PathPromptOptions,
+    Render, SystemNotification, SystemNotificationAction, WeakEntity, Window, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowId, WindowOptions,
 };
 use log::LevelFilter;
 use ohos_hilog_binding::log::Config;
@@ -387,17 +387,11 @@ impl Render for CaptureDemo {
                                     .rounded_md()
                                     .child("Dashed"),
                             )
-                            .child(
-                                div()
-                                    .w(px(80.))
-                                    .h(px(28.))
-                                    .rounded_md()
-                                    .bg(linear_gradient(
-                                        45.0,
-                                        linear_color_stop(rgb(0xef4444), 0.0),
-                                        linear_color_stop(rgb(0x3b82f6), 1.0),
-                                    )),
-                            ),
+                            .child(div().w(px(80.)).h(px(28.)).rounded_md().bg(linear_gradient(
+                                45.0,
+                                linear_color_stop(rgb(0xef4444), 0.0),
+                                linear_color_stop(rgb(0x3b82f6), 1.0),
+                            ))),
                     )
                     .child(
                         div()

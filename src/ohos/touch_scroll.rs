@@ -7,9 +7,9 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    DispatchEventResult, GestureTuning, LongPressEvent, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent,
-    ScrollSource, TouchEvent, TouchId, TouchPhase, point, px,
+    point, px, DispatchEventResult, GestureTuning, LongPressEvent, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
+    ScrollEvent, ScrollSource, TouchEvent, TouchId, TouchPhase,
 };
 
 const MAX_FLING_SPEED: f32 = 8000.;

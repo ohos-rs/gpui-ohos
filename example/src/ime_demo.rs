@@ -1,9 +1,9 @@
 use std::ops::Range;
 
 use gpui_ohos::{
-    Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle, IntoElement, Pixels,
-    Point, Render, TextInputAction, TextInputConfiguration, UTF16Selection, Window, actions,
-    canvas, div, prelude::*, px, rgb,
+    actions, canvas, div, prelude::*, px, rgb, Bounds, Context, ElementInputHandler,
+    EntityInputHandler, FocusHandle, IntoElement, Pixels, Point, Render, TextInputAction,
+    TextInputConfiguration, UTF16Selection, Window,
 };
 
 actions!(ime_demo, [CountFocusedMenuChord]);
