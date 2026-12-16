@@ -5,8 +5,8 @@ use super::{
 use anyhow::Context as _;
 use parking_lot::Mutex;
 use std::sync::{
-    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
+    Arc, OnceLock,
 };
 use wgpu::hal::Instance as _;
 
@@ -181,7 +181,11 @@ impl WgpuContext {
 
         let errors = DeviceErrorState::install(&device);
 
-        log_adapter_details(&adapter, color_texture_format, dual_source_blending_available);
+        log_adapter_details(
+            &adapter,
+            color_texture_format,
+            dual_source_blending_available,
+        );
 
         let device = Arc::new(device);
         let queue = Arc::new(queue);
@@ -360,15 +364,21 @@ impl WgpuContext {
                 // using a non-component unit. wgpu-hal divides that value by four and exposes
                 // only 7 variables on the emulator, although GLES 3 guarantees at least 15.
                 // Correct the imported adapter metadata in the platform adaptation layer.
-                if hal_adapter.capabilities.limits.max_inter_stage_shader_variables < webgl2_minimum
+                if hal_adapter
+                    .capabilities
+                    .limits
+                    .max_inter_stage_shader_variables
+                    < webgl2_minimum
                 {
                     log::warn!(
                         "Correcting OpenHarmony GLES max_inter_stage_shader_variables from {} to {}",
                         hal_adapter.capabilities.limits.max_inter_stage_shader_variables,
                         webgl2_minimum
                     );
-                    hal_adapter.capabilities.limits.max_inter_stage_shader_variables =
-                        webgl2_minimum;
+                    hal_adapter
+                        .capabilities
+                        .limits
+                        .max_inter_stage_shader_variables = webgl2_minimum;
                 }
 
                 // SAFETY: `hal_adapter` was created by `hal_instance`, which is the internal
@@ -603,8 +613,8 @@ fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DeviceErrorState, EXTERNAL_MEMORY_FD_EXT, HUAWEI_VENDOR_ID, ROBUSTNESS2_EXT,
-        filter_ohos_vulkan_extensions, parse_pci_id,
+        filter_ohos_vulkan_extensions, parse_pci_id, DeviceErrorState, EXTERNAL_MEMORY_FD_EXT,
+        HUAWEI_VENDOR_ID, ROBUSTNESS2_EXT,
     };
 
     fn test_adapter_info(vendor: u32, name: &str, driver: &str) -> wgpu::AdapterInfo {

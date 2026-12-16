@@ -5,8 +5,8 @@ use std::{
     cmp::Ordering,
     collections::BinaryHeap,
     sync::{
-        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering as AtomicOrdering},
+        Arc, Condvar, Mutex,
     },
     thread,
     time::{Duration, Instant},

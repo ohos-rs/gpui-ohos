@@ -6,8 +6,8 @@ use crate::RunnableVariant;
 use std::{
     io,
     sync::{
-        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock, Weak,
     },
     thread,
     time::Duration,

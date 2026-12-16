@@ -1,5 +1,5 @@
 //! Native wheel ticks/device pixels retained during synchronous GPUI dispatch.
-use gpui::{Pixels, Point, ScrollDelta, WindowId, point};
+use gpui::{point, Pixels, Point, ScrollDelta, WindowId};
 use std::{cell::Cell, marker::PhantomData, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq)]

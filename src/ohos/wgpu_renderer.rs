@@ -9,12 +9,12 @@ use super::{
 mod fast;
 
 use bytemuck::{Pod, Zeroable};
+use gpui::{
+    get_gamma_correction_ratios, Background, Bounds, DevicePixels, GpuSpecs, MonochromeSprite,
+    Point, PolychromeSprite, Quad, ScaledPixels, Scene, Shadow, Size, Underline,
+};
 #[cfg(not(feature = "fast"))]
 use gpui::{AtlasTextureId, Path, PrimitiveBatch};
-use gpui::{
-    Background, Bounds, DevicePixels, GpuSpecs, MonochromeSprite, Point, PolychromeSprite, Quad,
-    ScaledPixels, Scene, Shadow, Size, Underline, get_gamma_correction_ratios,
-};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 #[cfg(not(feature = "fast"))]
 use std::cell::RefCell;

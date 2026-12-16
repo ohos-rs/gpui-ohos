@@ -1,10 +1,10 @@
 use std::sync::{
-    Arc, OnceLock, Weak,
     atomic::{AtomicBool, AtomicU32, Ordering},
+    Arc, OnceLock, Weak,
 };
 
 use anyhow::{Context as _, Result};
-use gpui::{Bounds, DevicePixels, DynamicTextureId, DynamicTexturePlatform, Size, point};
+use gpui::{point, Bounds, DevicePixels, DynamicTextureId, DynamicTexturePlatform, Size};
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 

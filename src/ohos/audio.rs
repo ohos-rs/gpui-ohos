@@ -1,7 +1,7 @@
 //! Owned, reusable audio files for GPUI clients. Commands are delivered in
 //! order, and every submitted descriptor remains live until native duplication.
 use crate::ForegroundExecutor;
-use futures::{StreamExt, channel::mpsc};
+use futures::{channel::mpsc, StreamExt};
 use openharmony_ability::OpenHarmonyApp;
 pub use openharmony_ability_plugin_audio::AudioBridgePlugin;
 use openharmony_ability_plugin_audio::{AudioClient, AudioUpdateRequest};

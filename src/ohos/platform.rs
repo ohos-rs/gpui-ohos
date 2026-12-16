@@ -13,8 +13,7 @@ use std::{
 use anyhow::{Context as _, Result};
 use futures::channel::oneshot;
 use openharmony_ability::{
-    ColorMode, Event, OpenHarmonyApp, TouchInputDelivery, WindowCreateParams, create_os_window,
-    drain_pending_window_closes, drain_pending_window_status,
+    ColorMode, Event, OpenHarmonyApp, OpenHarmonyWaker, TouchInputDelivery, WindowCreateParams,
 };
 use openharmony_ability_plugin_app_control::{
     AppControlBridgePlugin, RestartRequest, RestartResponse, SetColorModeRequest,
@@ -22,13 +21,13 @@ use openharmony_ability_plugin_app_control::{
 };
 use openharmony_ability_plugin_clipboard::ClipboardBridgePlugin;
 use openharmony_ability_plugin_files::{
-    FileDialogOptions, FilesBridgePlugin, FilesExt as _, dialog_type,
+    dialog_type, FileDialogOptions, FilesBridgePlugin, FilesExt as _,
 };
 use openharmony_ability_plugin_menu as menu_plugin;
 
 use menu_plugin::{
-    MenuBridgePlugin, MenuClient, MenuItemData, MenuSetMenubarRequest, register_menu_event_sender,
-    register_menu_open_event_sender,
+    MenuBridgePlugin, MenuClickEvent, MenuClient, MenuItemData, MenuOpenEvent,
+    MenuSetMenubarRequest,
 };
 use openharmony_ability_plugin_notification as notification_plugin;
 
@@ -42,10 +41,7 @@ use openharmony_ability_plugin_window::{WindowBridgePlugin, WindowClient, Window
 use rustc_hash::FxHashMap;
 use sha2::{Digest, Sha256};
 use smallvec::SmallVec;
-use system_state_plugin::{
-    SystemStateBridgePlugin, SystemStateChangedEvent, SystemStateClient,
-    register_system_state_event_sender,
-};
+use system_state_plugin::{SystemStateBridgePlugin, SystemStateChangedEvent, SystemStateClient};
 use url::Url;
 
 use crate::{
@@ -125,6 +121,8 @@ pub(crate) struct OhosPlatform {
     sleeping: Rc<Cell<bool>>,
     thermal_state: Rc<Cell<ThermalState>>,
     thermal_state_change: PlatformEventCallback,
+    event_waker: Arc<Mutex<OpenHarmonyWaker>>,
+    system_state_sender: crossbeam_channel::Sender<SystemStateChangedEvent>,
     system_state_events: Arc<Mutex<VecDeque<SystemStateChangedEvent>>>,
     bundle_code_dir: Arc<Mutex<Option<PathBuf>>>,
     window_stack_state: Rc<RefCell<Option<Vec<i64>>>>,
@@ -140,6 +138,8 @@ pub(crate) struct OhosPlatform {
     idle_sleep: Arc<Mutex<IdleSleepState>>,
     native_menus: bool,
     menus: Rc<RefCell<MenuState>>,
+    menu_click_sender: crossbeam_channel::Sender<MenuClickEvent>,
+    menu_open_sender: crossbeam_channel::Sender<MenuOpenEvent>,
     menu_events: Arc<Mutex<VecDeque<String>>>,
     menu_open_events: Arc<AtomicUsize>,
 }
@@ -147,7 +147,7 @@ pub(crate) struct OhosPlatform {
 #[derive(Default)]
 struct MenuState {
     menus: Option<Vec<OwnedMenu>>,
-    json: String,
+    items: Vec<MenuItemData>,
     actions: HashMap<String, Box<dyn Action>>,
     next_id: u64,
     on_action: Option<MenuActionCallback>,
@@ -418,39 +418,41 @@ impl OhosPlatform {
         let background_executor = BackgroundExecutor::new(dispatcher.clone());
         let foreground_executor = ForegroundExecutor::new(dispatcher.clone());
         let text_system = Arc::new(OhosTextSystem::new(app.config().language));
+        let event_waker = Arc::new(Mutex::new(app.create_waker()));
         let menu_events = Arc::new(Mutex::new(VecDeque::new()));
-        let (menu_sender, menu_receiver) = crossbeam_channel::unbounded();
-        register_menu_event_sender(menu_sender);
+        let (menu_click_sender, menu_click_receiver) =
+            crossbeam_channel::unbounded::<MenuClickEvent>();
         let pending_menu_events = menu_events.clone();
-        let menu_waker = app.create_waker();
+        let menu_waker = event_waker.clone();
         std::thread::spawn(move || {
-            while let Ok(id) = menu_receiver.recv() {
-                log::info!("OHOS menu event received: {id}");
-                pending_menu_events.lock().unwrap().push_back(id);
-                menu_waker.wake();
+            while let Ok(MenuClickEvent { menu_id, .. }) = menu_click_receiver.recv() {
+                log::info!("OHOS menu event received: {menu_id}");
+                pending_menu_events.lock().unwrap().push_back(menu_id);
+                menu_waker.lock().unwrap().clone().wake();
             }
         });
         let menu_open_events = Arc::new(AtomicUsize::new(0));
-        let (menu_open_sender, menu_open_receiver) = crossbeam_channel::unbounded();
-        register_menu_open_event_sender(menu_open_sender);
+        let (menu_open_sender, menu_open_receiver) =
+            crossbeam_channel::unbounded::<MenuOpenEvent>();
         let pending_menu_open_events = menu_open_events.clone();
-        let menu_open_waker = app.create_waker();
+        let menu_open_waker = event_waker.clone();
         std::thread::spawn(move || {
-            while menu_open_receiver.recv().is_ok() {
+            while let Ok(MenuOpenEvent { window_id }) = menu_open_receiver.recv() {
+                let _ = window_id;
                 pending_menu_open_events.fetch_add(1, Ordering::Release);
-                menu_open_waker.wake();
+                menu_open_waker.lock().unwrap().clone().wake();
             }
         });
         let system_state_events = Arc::new(Mutex::new(VecDeque::new()));
         let bundle_code_dir = Arc::new(Mutex::new(None));
-        let (system_state_sender, system_state_receiver) = crossbeam_channel::unbounded();
-        register_system_state_event_sender(system_state_sender.clone());
+        let (system_state_sender, system_state_receiver) =
+            crossbeam_channel::unbounded::<SystemStateChangedEvent>();
         let pending_system_state_events = system_state_events.clone();
-        let system_state_waker = app.create_waker();
+        let system_state_waker = event_waker.clone();
         std::thread::spawn(move || {
             while let Ok(event) = system_state_receiver.recv() {
                 pending_system_state_events.lock().unwrap().push_back(event);
-                system_state_waker.wake();
+                system_state_waker.lock().unwrap().clone().wake();
             }
         });
 
@@ -481,7 +483,9 @@ impl OhosPlatform {
                             }
                         };
                         if gpu_instance.set(result).is_err() {
-                            log::error!("OHOS GPU instance initialization completed more than once");
+                            log::error!(
+                                "OHOS GPU instance initialization completed more than once"
+                            );
                         }
                         dispatcher.wake_main_thread();
                     }
@@ -533,6 +537,8 @@ impl OhosPlatform {
             sleeping: Rc::new(Cell::new(false)),
             thermal_state: Rc::new(Cell::new(ThermalState::Nominal)),
             thermal_state_change: Rc::new(RefCell::new(None)),
+            event_waker,
+            system_state_sender: system_state_sender.clone(),
             system_state_events,
             bundle_code_dir: bundle_code_dir.clone(),
             window_stack_state: Rc::new(RefCell::new(None)),
@@ -548,6 +554,8 @@ impl OhosPlatform {
             idle_sleep: Arc::new(Mutex::new(IdleSleepState::default())),
             native_menus: options.native_menus,
             menus: Rc::new(RefCell::new(MenuState::default())),
+            menu_click_sender,
+            menu_open_sender,
             menu_events,
             menu_open_events,
         };
@@ -687,7 +695,7 @@ impl OhosPlatform {
         {
             warn!("Using raw OHOS keyboard input: {error}");
         }
-        if let Err(error) = app.register_plugin(AppControlBridgePlugin) {
+        if let Err(error) = app.register_plugin(AppControlBridgePlugin::new()) {
             warn!("Failed to register OpenHarmony app-control plugin: {error}");
         }
         if let Err(error) = app.register_plugin(UrlBridgePlugin) {
@@ -697,7 +705,7 @@ impl OhosPlatform {
             app.register_plugin(ClipboardBridgePlugin),
             app.register_plugin(FilesBridgePlugin),
             app.register_plugin(NotificationBridgePlugin),
-            app.register_plugin(SystemStateBridgePlugin),
+            app.register_plugin(SystemStateBridgePlugin::new()),
             app.register_plugin(WindowBridgePlugin),
         ] {
             if let Err(error) = result {
@@ -705,7 +713,7 @@ impl OhosPlatform {
             }
         }
         if self.native_menus {
-            if let Err(error) = app.register_plugin(MenuBridgePlugin) {
+            if let Err(error) = app.register_plugin(MenuBridgePlugin::new()) {
                 warn!("Failed to register OpenHarmony menu plugin: {error}");
             }
         }
@@ -716,7 +724,40 @@ impl OhosPlatform {
         let (primary, others) = super::display::seed_native_displays(&app);
         *self.primary_display.borrow_mut() = Some(primary);
         *self.other_displays.borrow_mut() = others;
+        self.refresh_session_bindings(&app);
+    }
+
+    fn refresh_session_bindings(&self, app: &OpenHarmonyApp) {
+        *self.event_waker.lock().unwrap() = app.create_waker();
         self.dispatcher.set_waker(app.create_waker());
+        match app.registered_plugin::<SystemStateBridgePlugin>() {
+            Ok(Some(plugin)) => {
+                if let Err(error) =
+                    plugin.set_state_event_sender(Some(self.system_state_sender.clone()))
+                {
+                    warn!("Failed to bind OpenHarmony system-state event sender: {error}");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => warn!("Failed to query OpenHarmony system-state plugin: {error}"),
+        }
+        if self.native_menus {
+            match app.registered_plugin::<MenuBridgePlugin>() {
+                Ok(Some(plugin)) => {
+                    if let Err(error) =
+                        plugin.set_click_sender(Some(self.menu_click_sender.clone()))
+                    {
+                        warn!("Failed to bind OpenHarmony menu click sender: {error}");
+                    }
+                    if let Err(error) = plugin.set_open_sender(Some(self.menu_open_sender.clone()))
+                    {
+                        warn!("Failed to bind OpenHarmony menu open sender: {error}");
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => warn!("Failed to query OpenHarmony menu plugin: {error}"),
+            }
+        }
     }
 
     fn has_window_button_layout(&self) -> bool {
@@ -777,27 +818,20 @@ impl OhosPlatform {
         let Some(app) = self.app.borrow().clone() else {
             return;
         };
-        let json = self.menus.borrow().json.clone();
-        if json.is_empty() {
-            return;
-        }
-        let json_data =
-            match serde_json::from_str::<Vec<MenuItemData>>(&json).and_then(|mut items| {
-                scope_menu_items(&mut items, window_id);
-                serde_json::to_string(&items)
-            }) {
-                Ok(json) => json,
-                Err(error) => {
-                    warn!("Failed to scope OHOS menu to window {window_id}: {error}");
-                    return;
-                }
-            };
+        let mut items = {
+            let state = self.menus.borrow();
+            if state.menus.is_none() {
+                return;
+            }
+            state.items.clone()
+        };
+        scope_menu_items(&mut items, window_id);
         self.background_executor
             .spawn(async move {
                 let result = async {
                     MenuClient::new(&app)?
                         .set_menubar(MenuSetMenubarRequest {
-                            json_data,
+                            items,
                             window_id: if window_id == 0 {
                                 "main".into()
                             } else {
@@ -920,19 +954,16 @@ impl OhosPlatform {
             log::info!("OHOS app menu validated {} actions", enabled.len());
             self.menus.borrow_mut().on_validate = on_validate;
 
-            let json = self.menus.borrow().json.clone();
-            let Ok(mut items) = serde_json::from_str::<Vec<MenuItemData>>(&json) else {
-                continue;
-            };
-            if !apply_menu_validation(&mut items, &enabled) {
-                continue;
-            }
-            match serde_json::to_string(&items) {
-                Ok(json) => self.menus.borrow_mut().json = json,
-                Err(error) => {
-                    warn!("Failed to validate OHOS app menu: {error}");
-                    continue;
+            let changed = {
+                let mut state = self.menus.borrow_mut();
+                if state.menus.is_none() {
+                    false
+                } else {
+                    apply_menu_validation(&mut state.items, &enabled)
                 }
+            };
+            if !changed {
+                continue;
             }
             self.publish_menu(0);
             for window in self.windows.borrow().iter().filter_map(Weak::upgrade) {
@@ -1422,6 +1453,8 @@ impl OhosPlatform {
                     buttons: vec!["Close".into()],
                     cancel_index: Some(0),
                     cancel_on_touch_outside: false,
+                    x: None,
+                    y: None,
                 })
                 .await?;
             Ok::<(), anyhow::Error>(())
@@ -1486,13 +1519,20 @@ impl OhosPlatform {
             return;
         }
 
+        if matches!(event, Event::Create) {
+            if let Some(app) = self.app.borrow().clone() {
+                self.refresh_session_bindings(&app);
+            }
+        }
         if matches!(event, Event::Destroy) {
             launch.cancel();
             self.prepare_quit();
         }
         match event {
             Event::SurfaceCreate => launch.set_surface_ready(true),
-            Event::SurfaceDestroy | Event::WindowDestroy => launch.set_surface_ready(false),
+            Event::SurfaceDestroy | Event::WindowDestroy { window_id: 0 } => {
+                launch.set_surface_ready(false)
+            }
             _ => {}
         }
         if matches!(event, Event::Stop) {
@@ -1522,14 +1562,16 @@ impl OhosPlatform {
         }
         if matches!(
             event,
-            Event::Start | Event::GainedFocus | Event::WindowFocusChanged { focused: true, .. }
+            Event::Start
+                | Event::GainedFocus { .. }
+                | Event::WindowFocusChanged { focused: true, .. }
         ) {
             self.clipboard.refresh_if_needed();
         }
         let phase = match event {
             Event::Start => Some(AppLifecyclePhase::Foreground),
-            Event::GainedFocus => Some(AppLifecyclePhase::Active),
-            Event::LostFocus => Some(AppLifecyclePhase::Inactive),
+            Event::GainedFocus { .. } => Some(AppLifecyclePhase::Active),
+            Event::LostFocus { .. } => Some(AppLifecyclePhase::Inactive),
             Event::Stop => Some(AppLifecyclePhase::Background),
             _ => None,
         };
@@ -1633,7 +1675,7 @@ impl OhosPlatform {
         if matches!(
             event,
             Event::WindowFocusChanged { .. }
-                | Event::WindowDestroy
+                | Event::WindowDestroy { .. }
                 | Event::SubWindowClosed(_)
                 | Event::SurfaceCreate
                 | Event::SubWindowSurfaceCreate(_)
@@ -1642,46 +1684,46 @@ impl OhosPlatform {
         ) {
             self.invalidate_window_stack();
         }
-        let mut any_status_changed = false;
-        let mut changed_windows: SmallVec<[Rc<RefCell<OhosWindow>>; 2]> = SmallVec::new();
-        for (window_id, status) in drain_pending_window_status() {
-            any_status_changed = true;
-            let id = i64::from(window_id);
+        if let Event::WindowStatusChanged { window_id, status } = event {
             self.invalidate_window_stack();
+            let mut changed_window = None;
             if let Some(window) = live_windows
                 .iter()
-                .find(|window| window.borrow().window_id() == id)
+                .find(|window| window.borrow().window_id() == *window_id)
             {
-                if window.borrow().apply_window_status(status) {
-                    changed_windows.push(window.clone());
+                if window.borrow().apply_window_status(*status) {
+                    changed_window = Some(window.clone());
                 }
             } else {
-                self.pending_window_status.borrow_mut().insert(id, status);
+                self.pending_window_status
+                    .borrow_mut()
+                    .insert(*window_id, *status);
             }
-        }
-        if any_status_changed && !self.sync_button_layout() {
-            for window in changed_windows {
-                window.borrow().notify_button_layout_changed();
+            if !self.sync_button_layout() {
+                if let Some(window) = changed_window {
+                    window.borrow().notify_button_layout_changed();
+                }
             }
         }
 
-        // FloatPage reports native close-button and system closes through this
-        // queue. GPUI must consume it so its window registry and close observers
-        // are updated even when no SubWindowClosed event is emitted.
-        if let Event::SubWindowClosed(window_id) = event {
+        // FloatPage and WindowManager report native close-button and system closes
+        // via WindowCloseRequested. GPUI must consume it so its window registry and
+        // close observers are updated even when no SubWindowClosed event is emitted.
+        if let Event::SubWindowClosed(window_id) | Event::WindowDestroy { window_id } = event {
             self.pending_window_inputs.borrow_mut().remove(window_id);
             self.pending_window_status.borrow_mut().remove(window_id);
         }
-        for window_id in drain_pending_window_closes() {
-            let id = i64::from(window_id);
-            self.pending_window_inputs.borrow_mut().remove(&id);
-            self.pending_window_status.borrow_mut().remove(&id);
+        if let Event::WindowCloseRequested { window_id } = event {
+            self.pending_window_inputs.borrow_mut().remove(window_id);
+            self.pending_window_status.borrow_mut().remove(window_id);
             self.invalidate_window_stack();
             if let Some(window) = live_windows
                 .iter()
-                .find(|window| window.borrow().window_id() == id)
+                .find(|window| window.borrow().window_id() == *window_id)
             {
-                window.borrow().handle_event(&Event::WindowDestroy);
+                window.borrow().handle_event(&Event::WindowDestroy {
+                    window_id: *window_id,
+                });
             }
         }
 
@@ -1698,7 +1740,12 @@ impl OhosPlatform {
                     window.borrow().handle_event(&Event::SurfaceDestroy)
                 }
                 Event::SubWindowClosed(window_id) if id == *window_id => {
-                    window.borrow().handle_event(&Event::WindowDestroy)
+                    window.borrow().handle_event(&Event::WindowDestroy {
+                        window_id: *window_id,
+                    })
+                }
+                Event::WindowDestroy { window_id } if id == *window_id => {
+                    window.borrow().handle_event(event)
                 }
                 Event::WindowResize { window_id, .. } if id == *window_id => {
                     window.borrow().handle_event(event)
@@ -1714,7 +1761,7 @@ impl OhosPlatform {
                 {
                     window.borrow().handle_event(event)
                 }
-                Event::SurfaceCreate | Event::SurfaceDestroy | Event::WindowDestroy if id == 0 => {
+                Event::SurfaceCreate | Event::SurfaceDestroy if id == 0 => {
                     window.borrow().handle_event(event)
                 }
                 Event::SubWindowSurfaceCreate(_)
@@ -1727,12 +1774,14 @@ impl OhosPlatform {
                 | Event::ContentRectChange(_)
                 | Event::AvoidAreaChange(_)
                 | Event::WindowFocusChanged { .. }
+                | Event::WindowCloseRequested { .. }
+                | Event::WindowStatusChanged { .. }
                 | Event::SurfaceCreate
                 | Event::SurfaceDestroy
                 | Event::WindowRedraw(_)
                 | Event::Input(_)
-                | Event::WindowDestroy => {}
-                Event::GainedFocus | Event::LostFocus => {}
+                | Event::WindowDestroy { .. } => {}
+                Event::GainedFocus { .. } | Event::LostFocus { .. } => {}
                 Event::KeyboardEvent(_) if id != 0 => {}
                 _ => window.borrow().handle_event(event),
             }
@@ -1749,7 +1798,10 @@ impl OhosPlatform {
             self.pending_window_inputs.borrow_mut().clear();
             self.pending_window_status.borrow_mut().clear();
             for window in &live_windows {
-                window.borrow().handle_event(&Event::WindowDestroy);
+                let window_id = window.borrow().window_id();
+                window
+                    .borrow()
+                    .handle_event(&Event::WindowDestroy { window_id });
             }
             self.dispatcher.shutdown();
             loop {
@@ -1832,6 +1884,8 @@ pub(super) async fn show_platform_error(
                 buttons: vec!["OK".into()],
                 cancel_index: Some(0),
                 cancel_on_touch_outside: false,
+                x: None,
+                y: None,
             })
             .await?;
         Ok::<(), anyhow::Error>(())
@@ -1964,6 +2018,8 @@ impl Clone for OhosPlatform {
             sleeping: self.sleeping.clone(),
             thermal_state: self.thermal_state.clone(),
             thermal_state_change: self.thermal_state_change.clone(),
+            event_waker: self.event_waker.clone(),
+            system_state_sender: self.system_state_sender.clone(),
             system_state_events: self.system_state_events.clone(),
             bundle_code_dir: self.bundle_code_dir.clone(),
             window_stack_state: self.window_stack_state.clone(),
@@ -1979,6 +2035,8 @@ impl Clone for OhosPlatform {
             idle_sleep: self.idle_sleep.clone(),
             native_menus: self.native_menus,
             menus: self.menus.clone(),
+            menu_click_sender: self.menu_click_sender.clone(),
+            menu_open_sender: self.menu_open_sender.clone(),
             menu_events: self.menu_events.clone(),
             menu_open_events: self.menu_open_events.clone(),
         }
@@ -2305,7 +2363,7 @@ impl Platform for OhosPlatform {
                     .display_id
                     .map(|id| i64::try_from(u64::from(id)))
                     .transpose()?;
-                let window_id = create_os_window(WindowCreateParams {
+                let window_id = app.create_os_window(WindowCreateParams {
                     name: format!("gpui-{}", uuid::Uuid::new_v4()),
                     native_module_name: Some(app.module_name().ok_or_else(|| {
                         anyhow::anyhow!("OHOS native module name is unavailable")
@@ -2440,7 +2498,13 @@ impl Platform for OhosPlatform {
                             AppControlBridgePlugin,
                             SetColorModeRequest,
                             SetColorModeResponse,
-                        >("set-color-mode", SetColorModeRequest { color_mode })
+                        >(
+                            "set-color-mode",
+                            SetColorModeRequest {
+                                color_mode,
+                                request_id: None,
+                            },
+                        )
                         .await?;
                     anyhow::ensure!(response.accepted, "OpenHarmony rejected the color mode");
                     Ok::<(), anyhow::Error>(())
@@ -2725,16 +2789,8 @@ impl Platform for OhosPlatform {
                     about_metadata: None,
                 });
             }
-            match serde_json::to_string(&items) {
-                Ok(json) => {
-                    state.json = json;
-                    state.menus = Some(owned);
-                }
-                Err(error) => {
-                    warn!("Failed to serialize OHOS app menu: {error}");
-                    return;
-                }
-            }
+            state.items = items;
+            state.menus = Some(owned);
         }
         self.publish_menu(0);
         for window in self.windows.borrow().iter().filter_map(Weak::upgrade) {
@@ -2933,4 +2989,113 @@ impl Platform for OhosPlatform {
     }
 
     fn write_to_primary(&self, _item: ClipboardItem) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use openharmony_ability::{OpenHarmonyApp, PluginLifecycleEvent};
+
+    use super::{
+        apply_menu_validation, scope_menu_items, AppControlBridgePlugin, MenuBridgePlugin,
+        MenuClickEvent, MenuItemData, MenuOpenEvent, SystemStateBridgePlugin,
+        SystemStateChangedEvent,
+    };
+
+    fn sample_item(id: &str, enabled: bool) -> MenuItemData {
+        MenuItemData {
+            id: id.into(),
+            item_type: "item".into(),
+            text: Some(id.into()),
+            enabled: Some(enabled),
+            accelerator: None,
+            accelerator_display_only: Some(true),
+            predefined_type: None,
+            checked: None,
+            icon: None,
+            native_icon: None,
+            submenu_items: None,
+            about_metadata: None,
+        }
+    }
+
+    #[test]
+    fn menu_items_validate_and_scope_in_place_without_json_roundtrip() {
+        let mut items = vec![MenuItemData {
+            id: "gpui-menu-0".into(),
+            item_type: "submenu".into(),
+            text: Some("File".into()),
+            enabled: Some(true),
+            accelerator: None,
+            accelerator_display_only: Some(true),
+            predefined_type: None,
+            checked: None,
+            icon: None,
+            native_icon: None,
+            submenu_items: Some(vec![sample_item("gpui-menu-1", true)]),
+            about_metadata: None,
+        }];
+        let mut enabled = HashMap::new();
+        enabled.insert("gpui-menu-1".to_owned(), false);
+        assert!(apply_menu_validation(&mut items, &enabled));
+        assert!(!apply_menu_validation(&mut items, &enabled));
+
+        let mut scoped = items.clone();
+        scope_menu_items(&mut scoped, 7);
+        assert_eq!(scoped[0].id, "window-7:gpui-menu-0");
+        let child = &scoped[0].submenu_items.as_ref().unwrap()[0];
+        assert_eq!(child.id, "window-7:gpui-menu-1");
+        assert_eq!(child.enabled, Some(false));
+    }
+
+    #[test]
+    fn stateful_plugin_senders_survive_ability_recreation_when_retained() {
+        let app = OpenHarmonyApp::new();
+        app.register_plugin(AppControlBridgePlugin::new()).unwrap();
+        app.register_plugin(SystemStateBridgePlugin::new()).unwrap();
+        app.register_plugin(MenuBridgePlugin::new()).unwrap();
+
+        let (click_tx, click_rx) = crossbeam_channel::unbounded::<MenuClickEvent>();
+        let (open_tx, open_rx) = crossbeam_channel::unbounded::<MenuOpenEvent>();
+        let (state_tx, state_rx) = crossbeam_channel::unbounded::<SystemStateChangedEvent>();
+
+        let bind = || {
+            let menu = app
+                .registered_plugin::<MenuBridgePlugin>()
+                .unwrap()
+                .unwrap();
+            menu.set_click_sender(Some(click_tx.clone())).unwrap();
+            menu.set_open_sender(Some(open_tx.clone())).unwrap();
+            let sys = app
+                .registered_plugin::<SystemStateBridgePlugin>()
+                .unwrap()
+                .unwrap();
+            sys.set_state_event_sender(Some(state_tx.clone())).unwrap();
+        };
+
+        bind();
+        app.dispatch_plugin_lifecycle(PluginLifecycleEvent::AbilityDestroyed)
+            .unwrap();
+        // Retained senders keep forwarder channels open across Ability teardown.
+        assert!(click_rx.try_recv().is_err());
+        assert!(!matches!(
+            click_rx.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Disconnected)
+        ));
+        assert!(!matches!(
+            open_rx.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Disconnected)
+        ));
+        assert!(!matches!(
+            state_rx.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Disconnected)
+        ));
+
+        app.dispatch_plugin_lifecycle(PluginLifecycleEvent::AbilityCreated {
+            restored_state: String::new(),
+        })
+        .unwrap();
+        bind();
+    }
 }

@@ -8,7 +8,7 @@
 
 use std::{borrow::Cow, sync::Arc};
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{bail, ensure, Context as _, Result};
 use ohos_resource_manager_binding::{
     RawFile, RawFileError, ResourceManager as NativeResourceManager,
 };
@@ -36,19 +36,13 @@ pub struct RawFileAssets {
 }
 
 impl RawFileAssets {
-    /// Creates an asset source backed by the `ResourceBridgePlugin` registered on `app`.
+    /// Creates an asset source backed by `app`'s native `ResourceManager`.
     ///
-    /// Register [`openharmony_ability_plugin_resource::ResourceBridgePlugin`] on the Rust
-    /// side and `ResourcePlugin` in the ArkTS `EntryAbility.bridgePlugins` list so the
-    /// native resource manager is pushed during Ability installation.
+    /// Uses [`openharmony_ability_plugin_resource::ResourceBridgePlugin`] when registered
+    /// and otherwise falls back directly to [`OpenHarmonyApp::init_resource_manager`]
+    /// seeded during Ability initialization, without auto-registering `ResourceBridgePlugin`
+    /// on apps that omit `@ohos-rs/ability-plugin-resource` in ArkTS `bridgePlugins`.
     pub fn from_app(app: OpenHarmonyApp) -> Self {
-        if matches!(
-            app.registered_plugin::<openharmony_ability_plugin_resource::ResourceBridgePlugin>(),
-            Ok(None)
-        ) {
-            let _ = app
-                .register_plugin(openharmony_ability_plugin_resource::ResourceBridgePlugin::new());
-        }
         Self {
             backend: ManagerBackend::App(app),
             prefix: String::new(),
@@ -196,10 +190,16 @@ impl RawFileAssets {
         match &self.backend {
             ManagerBackend::App(app) => {
                 let _guard = APP_RESOURCE_IO_LOCK.lock();
-                let manager = app.resource_manager().context(
-                    "OHOS native ResourceManager is unavailable; ensure ResourcePlugin is installed",
+                if let Some(manager) = app.resource_manager() {
+                    return manager.with(f);
+                }
+                let manager = app.init_resource_manager().context(
+                    "OHOS native ResourceManager is unavailable; ensure Ability init context or ResourcePlugin is installed",
                 )?;
-                f(manager.inner())
+                let guard = manager
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                f(&guard)
             }
             ManagerBackend::Native(manager) => {
                 let guard = manager.lock();
@@ -317,7 +317,21 @@ fn normalize_raw_path(path: &str, allow_empty: bool) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_raw_path, read_chunks_into, stream_chunks_with_buffer};
+    use openharmony_ability::OpenHarmonyApp;
+    use openharmony_ability_plugin_resource::ResourceBridgePlugin;
+
+    use super::{normalize_raw_path, read_chunks_into, stream_chunks_with_buffer, RawFileAssets};
+
+    #[test]
+    fn from_app_does_not_auto_register_resource_bridge_plugin() {
+        let app = OpenHarmonyApp::new();
+        let assets = RawFileAssets::from_app(app.clone());
+        assert!(app
+            .registered_plugin::<ResourceBridgePlugin>()
+            .unwrap()
+            .is_none());
+        assert!(assets.read_bytes("icons/check.svg").is_err());
+    }
 
     #[test]
     fn normalizes_and_validates_rawfile_paths() {

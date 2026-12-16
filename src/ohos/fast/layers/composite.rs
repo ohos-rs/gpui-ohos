@@ -12,7 +12,7 @@
 use std::ops::Range;
 
 use gpui::{
-    AtlasTextureId, LayerKey, PolychromeSprite, Scene, TileCoord, TileId, decode_layer_tile,
+    decode_layer_tile, AtlasTextureId, LayerKey, PolychromeSprite, Scene, TileCoord, TileId,
 };
 
 use crate::ohos::wgpu_renderer::fast::layers::TileCache;

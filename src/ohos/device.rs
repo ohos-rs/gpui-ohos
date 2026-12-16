@@ -94,7 +94,7 @@ fn raw_device_type() -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeviceFormFactor, can_i_use, is_free_window_status};
+    use super::{can_i_use, is_free_window_status, DeviceFormFactor};
 
     #[test]
     fn classifies_ohos_device_types_for_desktop_and_scrollbars() {

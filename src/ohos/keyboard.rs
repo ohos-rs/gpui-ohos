@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap as HashMap;
 
-use openharmony_ability::KeyboardEventData;
 use openharmony_ability::xcomponent::{Action, KeyCode, KeyEventData};
+use openharmony_ability::KeyboardEventData;
 
 use crate::{
     Capslock, KeyDownEvent, KeyUpEvent, KeybindingKeystroke, Keystroke, Modifiers,
@@ -113,7 +113,11 @@ impl OhosKeyState {
                     } else if let Some((plain, shifted)) = printable_key_pair(code)
                         .filter(|&(plain, shifted)| character == plain || character == shifted)
                     {
-                        if self.modifiers.shift { shifted } else { plain }
+                        if self.modifiers.shift {
+                            shifted
+                        } else {
+                            plain
+                        }
                     } else {
                         character
                     };
@@ -319,7 +323,11 @@ fn printable_char(code: KeyCode, modifiers: Modifiers, capslock: Capslock) -> Op
     let character = if code == KeyCode::Space {
         ' '
     } else if let Some((plain, shifted)) = printable_key_pair(code) {
-        if modifiers.shift { shifted } else { plain }
+        if modifiers.shift {
+            shifted
+        } else {
+            plain
+        }
     } else if key.len() == 1 {
         let character = key.chars().next()?;
         if character.is_ascii_alphabetic() && (modifiers.shift ^ capslock.on) {

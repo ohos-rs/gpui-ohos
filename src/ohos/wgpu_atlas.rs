@@ -1,5 +1,5 @@
 use anyhow::{Context as _, Result};
-use etagere::{BucketedAtlasAllocator, size2};
+use etagere::{size2, BucketedAtlasAllocator};
 use gpui::{
     AtlasKey, AtlasTextureId, AtlasTextureKind, AtlasTextureList, AtlasTile, Bounds, DevicePixels,
     PlatformAtlas, Point, Size,
@@ -149,7 +149,8 @@ impl PlatformAtlas for WgpuAtlas {
             texture.allocator.deallocate(tile.tile_id.into());
             texture.decrement_ref_count();
             if texture.is_unreferenced() {
-                lock.pending_uploads.retain(|upload| upload.id != texture.id);
+                lock.pending_uploads
+                    .retain(|upload| upload.id != texture.id);
                 lock.storage[id.kind]
                     .free_list
                     .push(texture.id.index as usize);

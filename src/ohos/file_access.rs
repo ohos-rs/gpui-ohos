@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
 use ohos_fileshare_binding::{
-    FileShareError, PolicyInfo, activate_permission, check_persistent_permission,
-    persist_permission,
+    activate_permission, check_persistent_permission, persist_permission, FileShareError,
+    PolicyInfo,
 };
 use parking_lot::Mutex;
 use std::{

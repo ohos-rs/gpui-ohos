@@ -5,10 +5,10 @@ use cosmic_text::{
     SwashCache, SwashContent,
 };
 use gpui::{
-    Bounds, DevicePixels, Font, FontFeatures, FontId, FontMetrics, FontRun, FontStyle, GlyphId,
-    LineLayout, Pixels, PlatformTextSystem, RenderGlyphParams, SUBPIXEL_VARIANTS_X,
-    SUBPIXEL_VARIANTS_Y, ShapedGlyph, ShapedRun, Size, TextRenderingMode, font_name_with_fallbacks,
-    point, size,
+    font_name_with_fallbacks, point, size, Bounds, DevicePixels, Font, FontFeatures, FontId,
+    FontMetrics, FontRun, FontStyle, GlyphId, LineLayout, Pixels, PlatformTextSystem,
+    RenderGlyphParams, ShapedGlyph, ShapedRun, Size, TextRenderingMode, SUBPIXEL_VARIANTS_X,
+    SUBPIXEL_VARIANTS_Y,
 };
 use itertools::Itertools;
 use log::warn;
@@ -294,14 +294,14 @@ impl FontCatalog {
     }
 
     pub fn face_data(&self, font: &Font) -> Option<FontFaceData> {
-        let mut state = self.0.0.write();
+        let mut state = self.0 .0.write();
         let id = state.resolve_font(font).ok()?;
         self.face_data_from_state(&state, id)
     }
 
     /// A shaped run's exact face, including its synthetic style and TTC index.
     pub fn face_data_for_id(&self, id: FontId) -> Option<FontFaceData> {
-        let state = self.0.0.read();
+        let state = self.0 .0.read();
         self.face_data_from_state(&state, id)
     }
 
@@ -327,7 +327,7 @@ impl FontCatalog {
     /// Resolve only the requested family and style, without system substitution.
     /// A named style overrides the weight/slant category, as advertised by the font.
     pub fn resolve(&self, requested: &Font, named_style: Option<&str>) -> Option<Font> {
-        let mut state = self.0.0.write();
+        let mut state = self.0 .0.write();
         state.ensure_system_fonts_loaded();
         let family = OhosTextSystemState::normalize_family_name(&requested.family);
         let mut candidates = state
@@ -435,7 +435,7 @@ impl FontCatalog {
     }
 
     pub fn synthesize(&self, font: &Font, style: SyntheticFontStyle) -> Option<Font> {
-        let mut state = self.0.0.write();
+        let mut state = self.0 .0.write();
         let id = *state.registered.get(font)?;
         let loaded = state.loaded_font(id);
         let key = RegisteredFace {
@@ -461,7 +461,7 @@ impl FontCatalog {
         if coordinates.is_empty() {
             return Some(font.clone());
         }
-        let mut state = self.0.0.write();
+        let mut state = self.0 .0.write();
         let id = *state.registered.get(font)?;
         let loaded = state.loaded_font(id);
         let face = loaded.font.as_swash();
@@ -486,7 +486,7 @@ impl FontCatalog {
 
     /// `emoji` requests color/text presentation; None accepts either.
     pub fn supports(&self, font: &Font, cluster: &str, emoji: Option<bool>) -> bool {
-        let mut state = self.0.0.write();
+        let mut state = self.0 .0.write();
         let Some(id) = state.registered.get(font).copied() else {
             return false;
         };
@@ -498,7 +498,7 @@ impl FontCatalog {
     /// Native fallback discovery always requests a regular face. It never
     /// synthesizes an unrelated style just to satisfy one missing codepoint.
     pub fn discover(&self, cluster: &str, emoji: bool, features: &FontFeatures) -> Option<Font> {
-        let mut state = self.0.0.write();
+        let mut state = self.0 .0.write();
         state.ensure_system_fonts_loaded();
         let mut candidates = state
             .font_system
@@ -539,7 +539,7 @@ impl FontCatalog {
     }
 
     pub fn has_text(&self, font: &Font) -> bool {
-        let state = self.0.0.read();
+        let state = self.0 .0.read();
         state.registered.get(font).is_some_and(|id| {
             let loaded = state.loaded_font(*id);
             !loaded.has_color_glyphs || loaded.font.as_swash().charmap().map('A') != 0

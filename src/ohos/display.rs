@@ -6,9 +6,9 @@ use std::{
 use uuid::Uuid;
 
 use super::platform::system_state_plugin::{AvailableArea, DisplaySnapshot};
-use openharmony_ability::{OpenHarmonyApp, display::DisplayInfo as NativeDisplayInfo};
+use openharmony_ability::{display::DisplayInfo as NativeDisplayInfo, OpenHarmonyApp};
 
-use crate::{Bounds, DisplayId, Pixels, PlatformDisplay, Result, point, px, size};
+use crate::{point, px, size, Bounds, DisplayId, Pixels, PlatformDisplay, Result};
 
 #[derive(Clone)]
 pub(crate) struct OhosDisplay {

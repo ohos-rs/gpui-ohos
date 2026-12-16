@@ -1,19 +1,19 @@
 use std::{
     ffi::c_void,
-    panic::{AssertUnwindSafe, catch_unwind},
+    panic::{catch_unwind, AssertUnwindSafe},
     ptr,
     rc::Rc,
     sync::{
-        Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
+        Mutex,
     },
 };
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{bail, ensure, Result};
 use futures::channel::oneshot;
 use gpui::{
-    DevicePixels, ForegroundExecutor, ScreenCaptureFrame, ScreenCaptureSource, ScreenCaptureStream,
-    SourceMetadata, size,
+    size, DevicePixels, ForegroundExecutor, ScreenCaptureFrame, ScreenCaptureSource,
+    ScreenCaptureStream, SourceMetadata,
 };
 use image::RgbaImage;
 use log::{error, info, warn};

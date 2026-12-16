@@ -1,7 +1,7 @@
 //! Experimental fixed-cell shaping, enabled only by the nondefault `grid` feature.
 //! GPUI's ordinary UI layout keeps its own bidi policy.
-use super::{FontCatalog, LoadedFont, font_covers};
-use gpui::{Font, FontId, GlyphId, LineLayout, Pixels, ShapedGlyph, ShapedRun, point};
+use super::{font_covers, FontCatalog, LoadedFont};
+use gpui::{point, Font, FontId, GlyphId, LineLayout, Pixels, ShapedGlyph, ShapedRun};
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug)]
@@ -126,7 +126,7 @@ impl FontCatalog {
         request: &GridLayoutRequest<'_>,
     ) -> std::result::Result<LineLayout, GridLayoutError> {
         request.validate()?;
-        let mut locked = self.0.0.write();
+        let mut locked = self.0 .0.write();
         let state = &mut *locked;
         let base = state
             .resolve_font(request.base_font)

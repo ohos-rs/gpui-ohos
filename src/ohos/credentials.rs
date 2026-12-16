@@ -1,9 +1,9 @@
 use std::mem::ManuallyDrop;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{anyhow, bail, Result};
 use ohos_asset_binding::{
-    AssetAccessibility, AssetAttr, AssetResultCode, AssetReturnType, AssetTag, AssetValue,
-    asset_add, asset_query, asset_remove, asset_update,
+    asset_add, asset_query, asset_remove, asset_update, AssetAccessibility, AssetAttr,
+    AssetResultCode, AssetReturnType, AssetTag, AssetValue,
 };
 
 fn bytes(tag: AssetTag, value: impl Into<Vec<u8>>) -> AssetAttr {

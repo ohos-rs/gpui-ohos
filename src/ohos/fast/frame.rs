@@ -12,7 +12,7 @@ use gpui::{AtlasTextureId, Bounds, PrimitiveBatch, ScaledPixels, Scene};
 
 use crate::ohos::wgpu_atlas::WgpuAtlas;
 use crate::ohos::wgpu_renderer::fast::bind_groups::BindGroupCache;
-use crate::ohos::wgpu_renderer::fast::layers::{TileCache, composite, raster};
+use crate::ohos::wgpu_renderer::fast::layers::{composite, raster, TileCache};
 use crate::ohos::wgpu_renderer::fast::pass_state::PassState;
 use crate::ohos::wgpu_renderer::{
     InstanceBinding, PathRasterizationVertex, PathSprite, WgpuBindGroupLayouts, WgpuPipelines,
