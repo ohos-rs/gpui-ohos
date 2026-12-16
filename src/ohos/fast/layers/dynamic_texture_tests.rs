@@ -1,9 +1,7 @@
 use super::*;
 use crate::ohos::dynamic_textures::{DynamicTextureUploads, DynamicTextures};
 use crate::ohos::dynamic_textures::{GpuTexture, GpuTextureError};
-use gpui::{
-    AppContext as _, DynamicTexture, DynamicTexturePlatform, ParentElement as _, Styled as _,
-};
+use gpui::{DynamicTexture, DynamicTexturePlatform, ParentElement as _, Styled as _};
 
 struct TextureFixture(DynamicTexture);
 
@@ -84,14 +82,11 @@ fn window_uploads_update_clipped_pixels_and_release_textures(cx: &mut gpui::Test
             pixel.copy_from_slice(&[17, 34, 200, 128]);
         }
     }
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), |window, cx| {
-            let texture = window
-                .create_dynamic_texture(device_size(4, 4), &bytes[..88], 24)
-                .unwrap();
-            cx.new(|_| TextureFixture(texture))
-        })
-        .unwrap()
+    let window = cx.add_window(|window, _| {
+        let texture = window
+            .create_dynamic_texture(device_size(4, 4), &bytes[..88], 24)
+            .unwrap();
+        TextureFixture(texture)
     });
 
     let (texture, gpu_view, first_revision) = window
@@ -346,12 +341,7 @@ fn gpu_producers_refresh_and_release_context_local_targets(cx: &mut gpui::TestAp
             .create_gpu(device_size(4, 4))
             .unwrap(),
     ));
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), |_, cx| {
-            cx.new(|_| GpuFixture(Arc::downgrade(owner.as_ref().unwrap())))
-        })
-        .unwrap()
-    });
+    let window = cx.add_window(|_, _| GpuFixture(Arc::downgrade(owner.as_ref().unwrap())));
     window
         .update(cx, |_, window, _| {
             owner
@@ -416,19 +406,28 @@ fn gpu_producers_refresh_and_release_context_local_targets(cx: &mut gpui::TestAp
                 .unwrap();
         })
         .unwrap();
-    window
-        .update(cx, |_, window, cx| {
-            window.draw(cx).clear(cx);
-            let side = (32. * window.scale_factor()) as usize;
-            let extent = device_size(side as i32, side as i32);
-            let scene = window.painted_scene();
-            assert_eq!(revision(scene, id), Some(version + 1));
-            let pixels = harness.render(scene, extent, rgba(0xffffffff));
-            assert_pixel(&pixels, side, side / 2, side / 2, [0, 0, 255, 255]);
-            drop(owner.take());
-            assert!(harness.dynamic_textures.view(id).is_none());
-            let pixels = harness.render(scene, extent, rgba(0xffffffff));
-            assert_pixel(&pixels, side, side / 2, side / 2, [255; 4]);
-        })
-        .unwrap();
+    use gpui::AppContext as _;
+    cx.update_window(window.into(), |_, window, cx| {
+        // Direct GPU-texture refreshes take gpui-fast's present-only path
+        // without repainting views, while the GPU target already holds the new frame.
+        window.draw(cx).clear(cx);
+        let side = (32. * window.scale_factor()) as usize;
+        let extent = device_size(side as i32, side as i32);
+        let scene = window.painted_scene();
+        assert_eq!(revision(scene, id), Some(version));
+        let pixels = harness.render(scene, extent, rgba(0xffffffff));
+        assert_pixel(&pixels, side, side / 2, side / 2, [0, 0, 255, 255]);
+        // A subsequent repaint observes both GPU-producer refreshes (`add_window`
+        // painted version 1; the red and blue `render` calls each bumped it on
+        // the present-only path).
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scene = window.painted_scene();
+        assert_eq!(revision(scene, id), Some(version + 2));
+        drop(owner.take());
+        assert!(harness.dynamic_textures.view(id).is_none());
+        let pixels = harness.render(scene, extent, rgba(0xffffffff));
+        assert_pixel(&pixels, side, side / 2, side / 2, [255; 4]);
+    })
+    .unwrap();
 }

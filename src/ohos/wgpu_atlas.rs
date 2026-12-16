@@ -6,7 +6,14 @@ use gpui::{
 };
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
-use std::{borrow::Cow, ops, sync::Arc};
+use std::{
+    borrow::Cow,
+    ops,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 fn device_size_to_etagere(size: Size<DevicePixels>) -> etagere::Size {
     size2(size.width.0, size.height.0)
@@ -19,10 +26,14 @@ fn etagere_point_to_device(point: etagere::Point) -> Point<DevicePixels> {
     }
 }
 
-pub struct WgpuAtlas(Mutex<WgpuAtlasState>);
+pub struct WgpuAtlas {
+    state: Mutex<WgpuAtlasState>,
+    glyphs_invalidated: AtomicBool,
+}
 
 struct PendingUpload {
     id: AtlasTextureId,
+    tile_id: u32,
     bounds: Bounds<DevicePixels>,
     data: Vec<u8>,
 }
@@ -46,7 +57,7 @@ pub struct WgpuTextureInfo {
 
 impl WgpuAtlas {
     pub fn render_resources(&self) -> (wgpu::BindGroupLayout, wgpu::Sampler) {
-        let state = self.0.lock();
+        let state = self.state.lock();
         (
             state.texture_bind_group_layout.clone(),
             state.sampler.clone(),
@@ -61,22 +72,25 @@ impl WgpuAtlas {
         color_texture_format: wgpu::TextureFormat,
     ) -> Self {
         let max_texture_size = device.limits().max_texture_dimension_2d;
-        WgpuAtlas(Mutex::new(WgpuAtlasState {
-            device,
-            queue,
-            texture_bind_group_layout,
-            sampler,
-            max_texture_size,
-            color_texture_format,
-            storage: WgpuAtlasStorage::default(),
-            tiles_by_key: Default::default(),
-            image_flags: Default::default(),
-            pending_uploads: Vec::new(),
-        }))
+        Self {
+            state: Mutex::new(WgpuAtlasState {
+                device,
+                queue,
+                texture_bind_group_layout,
+                sampler,
+                max_texture_size,
+                color_texture_format,
+                storage: WgpuAtlasStorage::default(),
+                tiles_by_key: Default::default(),
+                image_flags: Default::default(),
+                pending_uploads: Vec::new(),
+            }),
+            glyphs_invalidated: AtomicBool::new(false),
+        }
     }
 
     pub fn before_frame(&self) {
-        let mut lock = self.0.lock();
+        let mut lock = self.state.lock();
         lock.flush_uploads();
     }
 
@@ -84,7 +98,7 @@ impl WgpuAtlas {
     /// removed. A scene can still reference such a texture when a cached view replays
     /// a paint from before the image was dropped, so callers must skip those sprites.
     pub fn get_texture_info(&self, id: AtlasTextureId) -> Option<WgpuTextureInfo> {
-        let lock = self.0.lock();
+        let lock = self.state.lock();
         let texture = lock.storage.get(id)?;
         Some(WgpuTextureInfo {
             bind_group: texture.bind_group.clone(),
@@ -97,7 +111,7 @@ impl WgpuAtlas {
         sprites: &'a [gpui::PolychromeSprite],
         scratch: &'a mut Vec<gpui::PolychromeSprite>,
     ) -> &'a [gpui::PolychromeSprite] {
-        let state = self.0.lock();
+        let state = self.state.lock();
         super::image_alpha::encode_sprite_flags(&state.image_flags, sprites, scratch)
     }
 }
@@ -108,7 +122,7 @@ impl PlatformAtlas for WgpuAtlas {
         key: AtlasKey,
         build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
     ) -> Result<Option<AtlasTile>> {
-        let mut lock = self.0.lock();
+        let mut lock = self.state.lock();
         if let Some(tile) = lock.tiles_by_key.get(&key) {
             Ok(Some(*tile))
         } else {
@@ -126,38 +140,55 @@ impl PlatformAtlas for WgpuAtlas {
                         .insert((tile.texture_id, tile.tile_id.0), flags);
                 }
             }
-            lock.upload_texture(tile.texture_id, tile.bounds, &bytes);
+            lock.upload_texture(tile.texture_id, tile.tile_id.0, tile.bounds, &bytes);
             lock.tiles_by_key.insert(key, tile);
             Ok(Some(tile))
         }
     }
 
     fn remove(&self, key: &AtlasKey) {
-        let mut lock = self.0.lock();
-
+        let mut lock = self.state.lock();
         let Some(tile) = lock.tiles_by_key.remove(key) else {
             return;
         };
-        lock.image_flags.remove(&(tile.texture_id, tile.tile_id.0));
-        let id = tile.texture_id;
-
-        let Some(texture_slot) = lock.storage[id.kind].textures.get_mut(id.index as usize) else {
-            return;
-        };
-
-        if let Some(mut texture) = texture_slot.take() {
-            texture.allocator.deallocate(tile.tile_id.into());
-            texture.decrement_ref_count();
-            if texture.is_unreferenced() {
-                lock.pending_uploads
-                    .retain(|upload| upload.id != texture.id);
-                lock.storage[id.kind]
-                    .free_list
-                    .push(texture.id.index as usize);
-            } else {
-                *texture_slot = Some(texture);
-            }
+        lock.remove_tile(tile);
+        if matches!(key, AtlasKey::Glyph(_)) {
+            self.glyphs_invalidated.store(true, Ordering::Release);
         }
+    }
+
+    fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
+        let mut lock = self.state.lock();
+        let mut removed_tiles = Vec::new();
+        let mut removed_glyph = false;
+        lock.tiles_by_key.retain(|key, tile| {
+            if predicate(key) {
+                removed_glyph |= matches!(key, AtlasKey::Glyph(_));
+                removed_tiles.push(*tile);
+                false
+            } else {
+                true
+            }
+        });
+        for tile in removed_tiles {
+            lock.remove_tile(tile);
+        }
+        if removed_glyph {
+            self.glyphs_invalidated.store(true, Ordering::Release);
+        }
+    }
+
+    fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize {
+        self.state
+            .lock()
+            .storage
+            .get(texture_id)
+            .map_or(0, WgpuAtlasTexture::byte_size)
+    }
+
+    fn take_glyphs_invalidated(&self) -> bool {
+        self.glyphs_invalidated.load(Ordering::Acquire)
+            && self.glyphs_invalidated.swap(false, Ordering::AcqRel)
     }
 }
 
@@ -245,6 +276,7 @@ impl WgpuAtlasState {
                 kind,
             },
             allocator: BucketedAtlasAllocator::new(device_size_to_etagere(size)),
+            size,
             format,
             texture,
             bind_group,
@@ -268,15 +300,51 @@ impl WgpuAtlasState {
         }
     }
 
-    fn upload_texture(&mut self, id: AtlasTextureId, bounds: Bounds<DevicePixels>, bytes: &[u8]) {
+    fn remove_tile(&mut self, tile: AtlasTile) {
+        self.image_flags.remove(&(tile.texture_id, tile.tile_id.0));
+        self.pending_uploads
+            .retain(|upload| !(upload.id == tile.texture_id && upload.tile_id == tile.tile_id.0));
+        let id = tile.texture_id;
+        let Some(texture_slot) = self.storage[id.kind].textures.get_mut(id.index as usize) else {
+            return;
+        };
+
+        if let Some(mut texture) = texture_slot.take() {
+            texture
+                .allocator
+                .deallocate(etagere::AllocId::deserialize(tile.tile_id.0));
+            texture.decrement_ref_count();
+            if texture.is_unreferenced() {
+                self.pending_uploads
+                    .retain(|upload| upload.id != texture.id);
+                self.storage[id.kind]
+                    .free_list
+                    .push(texture.id.index as usize);
+            } else {
+                *texture_slot = Some(texture);
+            }
+        }
+    }
+
+    fn upload_texture(
+        &mut self,
+        id: AtlasTextureId,
+        tile_id: u32,
+        bounds: Bounds<DevicePixels>,
+        bytes: &[u8],
+    ) {
         let data = self
             .storage
             .get(id)
             .map(|texture| swizzle_upload_data(bytes, texture.format))
             .unwrap_or_else(|| bytes.to_vec());
 
-        self.pending_uploads
-            .push(PendingUpload { id, bounds, data });
+        self.pending_uploads.push(PendingUpload {
+            id,
+            tile_id,
+            bounds,
+            data,
+        });
     }
 
     fn flush_uploads(&mut self) {
@@ -353,6 +421,7 @@ impl WgpuAtlasStorage {
 struct WgpuAtlasTexture {
     id: AtlasTextureId,
     allocator: BucketedAtlasAllocator,
+    size: Size<DevicePixels>,
     texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
     format: wgpu::TextureFormat,
@@ -360,11 +429,16 @@ struct WgpuAtlasTexture {
 }
 
 impl WgpuAtlasTexture {
+    fn byte_size(&self) -> usize {
+        self.size.width.0.max(0) as usize
+            * self.size.height.0.max(0) as usize
+            * self.bytes_per_pixel() as usize
+    }
     fn allocate(&mut self, size: Size<DevicePixels>) -> Option<AtlasTile> {
         let allocation = self.allocator.allocate(device_size_to_etagere(size))?;
         let tile = AtlasTile {
             texture_id: self.id,
-            tile_id: allocation.id.into(),
+            tile_id: gpui::TileId(allocation.id.serialize()),
             padding: 0,
             bounds: Bounds {
                 origin: etagere_point_to_device(allocation.rectangle.min),

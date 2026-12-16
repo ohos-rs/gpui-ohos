@@ -1,7 +1,9 @@
 //! Experimental fixed-cell shaping, enabled only by the nondefault `grid` feature.
 //! GPUI's ordinary UI layout keeps its own bidi policy.
 use super::{font_covers, FontCatalog, LoadedFont};
-use gpui::{point, Font, FontId, GlyphId, LineLayout, Pixels, ShapedGlyph, ShapedRun};
+use gpui::{
+    point, Font, FontId, GlyphId, LineLayout, Pixels, ShapedGlyph, ShapedGlyphs, ShapedRun,
+};
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug)]
@@ -176,10 +178,12 @@ impl FontCatalog {
             },
         );
         for run in &mut layout.runs {
-            for glyph in &mut run.glyphs {
+            let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+            for glyph in &mut glyphs {
                 glyph.is_emoji =
                     state.glyph_is_emoji(run.font_id, glyph.id.0 as u16, request.font_size);
             }
+            run.glyphs = gpui::ShapedGlyphs::from_vec(glyphs);
         }
         Ok(layout)
     }
@@ -381,7 +385,7 @@ impl GridShaper {
             self.buffer = Some(shaped.clear());
             result.runs.push(ShapedRun {
                 font_id: run.font_id,
-                glyphs,
+                glyphs: ShapedGlyphs::from_vec(glyphs),
             });
             byte = end;
         }

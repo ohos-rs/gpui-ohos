@@ -7,8 +7,8 @@ use cosmic_text::{
 use gpui::{
     font_name_with_fallbacks, point, size, Bounds, DevicePixels, Font, FontFeatures, FontId,
     FontMetrics, FontRun, FontStyle, GlyphId, LineLayout, Pixels, PlatformTextSystem,
-    RenderGlyphParams, ShapedGlyph, ShapedRun, Size, TextRenderingMode, SUBPIXEL_VARIANTS_X,
-    SUBPIXEL_VARIANTS_Y,
+    RenderGlyphParams, ShapedGlyph, ShapedGlyphs, ShapedRun, Size, TextRenderingMode,
+    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y,
 };
 use itertools::Itertools;
 use log::warn;
@@ -1239,10 +1239,9 @@ impl OhosTextSystemState {
             {
                 last_run.glyphs.push(shaped_glyph);
             } else {
-                runs.push(ShapedRun {
-                    font_id,
-                    glyphs: vec![shaped_glyph],
-                });
+                let mut glyphs = ShapedGlyphs::with_capacity(1);
+                glyphs.push(shaped_glyph);
+                runs.push(ShapedRun { font_id, glyphs });
             }
         }
 
@@ -1267,15 +1266,14 @@ fn font_covers(font: &CosmicTextFont, cluster: &str) -> bool {
 
 fn cosmic_font_features_from(features: &FontFeatures) -> Result<CosmicFontFeatures> {
     let mut result = CosmicFontFeatures::new();
-    for feature in features.0.iter() {
-        let name_bytes: [u8; 4] = feature
-            .0
+    for (tag, value) in features.tag_value_list() {
+        let name_bytes: [u8; 4] = AsRef::<str>::as_ref(tag)
             .as_bytes()
             .try_into()
             .context("incorrect feature flag format")?;
 
         let tag = cosmic_text::FeatureTag::new(&name_bytes);
-        result.set(tag, feature.1);
+        result.set(tag, *value);
     }
     Ok(result)
 }

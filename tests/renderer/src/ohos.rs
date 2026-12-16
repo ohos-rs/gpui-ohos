@@ -2,8 +2,6 @@
 mod dynamic_textures;
 #[path = "../../../src/ohos/image_alpha.rs"]
 mod image_alpha;
-#[path = "../../../src/ohos/path_targets.rs"]
-mod path_targets;
 #[path = "../../../src/ohos/presentation.rs"]
 mod presentation;
 #[path = "../../../src/ohos/quad_pipeline.rs"]
