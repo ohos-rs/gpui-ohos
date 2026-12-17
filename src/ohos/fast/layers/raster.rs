@@ -1,6 +1,6 @@
 // Copyright 2022-2025 Zed Industries, Inc.; Copyright 2026 Longbridge.
 // SPDX-License-Identifier: Apache-2.0
-// Adapted from gpui-fast-wgpu 0.1.13 for the OHOS vertex-buffer renderer.
+// Adapted from gpui-fast-wgpu 0.1.23 for the OHOS vertex-buffer renderer.
 //! Rasterizing a scroll layer tile: the layer's content over the tile,
 //! translated into the tile's space, drawn into the tile's texture cleared
 //! to the layer's baked background, with the frame's pipelines and a
@@ -14,9 +14,9 @@
 use gpui::{Rgba, Scene, SceneLayers, TileCoord};
 
 use crate::ohos::wgpu_renderer::fast::frame::{
-    draw_scene, DrawGraph, FrameState, FrameTarget, PathBatch, PathTargets, PathUpload, SceneDraw,
-    SceneUpload,
+    draw_scene, DrawGraph, FrameState, FrameTarget, SceneDraw, SceneUpload,
 };
+use crate::ohos::wgpu_renderer::InstanceBinding;
 
 /// A tile to rasterize this frame, with the part of its layer's content
 /// that covers it.
@@ -50,8 +50,8 @@ pub(crate) fn clear_color(background: Rgba) -> wgpu::Color {
     }
 }
 
-/// Records the passes that rasterize `tile` into its texture, whose scene's
-/// instance data is `upload` and whose paths are `path_batches` of `paths`.
+/// Records the pass that rasterizes `tile` into its texture, whose scene's
+/// instance data is `upload` and whose path tiles are indexed by `path_tile_starts`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn rasterize(
     target: &FrameTarget,
@@ -60,16 +60,15 @@ pub(crate) fn rasterize(
     layers: &SceneLayers,
     tile: &TileRaster,
     upload: &SceneUpload,
-    paths: &PathUpload,
-    path_batches: &[PathBatch],
+    path_tiles: InstanceBinding,
+    path_tile_starts: &[usize],
     graph: &DrawGraph,
 ) {
     let layer = &layers.frames[tile.layer];
     let cache = &state.layers;
-    let (Some(view), Some(globals), Some(tile_paths)) = (
+    let (Some(view), Some(globals)) = (
         cache.texture(layer.key, tile.tile),
         cache.globals(layer.tile_size),
-        cache.paths(layer.tile_size),
     ) else {
         debug_assert!(false, "a planned tile was not prepared");
         return;
@@ -81,17 +80,12 @@ pub(crate) fn rasterize(
         &SceneDraw {
             scene: &tile.scene,
             upload,
-            paths,
-            path_batches,
+            path_tiles,
+            path_tile_starts,
             view,
             clear: Some(clear_color(layer.background)),
             label: "layer_tile_pass",
             globals: &globals.globals,
-            path_targets: PathTargets {
-                globals: &globals.path_globals,
-                intermediate: Some(&tile_paths.intermediate),
-                msaa: tile_paths.msaa.as_ref(),
-            },
             graph,
         },
     );

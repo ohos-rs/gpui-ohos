@@ -10,6 +10,8 @@ publish = true
 
 [workspace.dependencies]
 accesskit_ohos = { package = "accesskit_ohos_pre", version = "0.0.2", features = ["api-15"] }
+accesskit-adapter = { package = "accesskit", version = "0.24.0", features = ["serde"] }
+accesskit-fast = { package = "accesskit", version = "0.25.2", features = ["serde"] }
 anyhow = "1"
 bytemuck = "1"
 crossbeam-channel = "0.5"
@@ -20,9 +22,9 @@ unicode-segmentation = "1.12"
 etagere = "0.2"
 font-kit = { package = "zed-font-kit", version = "0.14.1-zed", features = ["source-fontconfig-dlopen"] }
 futures = "0.3.34"
-# Keep the core snapshots aligned with GPUI Kit 0.10.0.
-gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false }
-gpui-fast = { package = "gpui-fast", version = "=0.1.16", default-features = false }
+# Keep the core snapshots aligned with GPUI Kit 1.0.0.
+gpui = { version = "=0.3.0", default-features = false }
+gpui-fast = { package = "gpui-fast", version = "=0.1.23", default-features = false }
 itertools = "0.14.0"
 image = { version = "0.25.1", default-features = false }
 log = "0.4"
@@ -59,7 +61,7 @@ smol = "2.0"
 uuid = { version = "1.1.2", features = ["v4", "v5", "v7", "serde"] }
 url = "2"
 unicode-script = "0.5"
-wgpu = { version = "31.0.0", default-features = false, features = ["std", "gles", "vulkan", "wgsl"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "gles", "vulkan", "wgsl"] }
 
 [package]
 name = "gpui-ohos"
@@ -72,7 +74,7 @@ repository = "https://github.com/ohos-rs/gpui-ohos"
 
 [features]
 default = []
-fast = ["dep:gpui-fast"]
+fast = ["dep:gpui-fast", "dep:accesskit-adapter", "dep:accesskit-fast"]
 native-vsync = ["dep:ohos-vsync-binding"]
 audio = ["dep:openharmony-ability-plugin-audio"]
 grid = ["dep:harfrust"]
@@ -86,6 +88,8 @@ path = "src/gpui_ohos.rs"
 
 [dependencies]
 accesskit_ohos.workspace = true
+accesskit-adapter = { workspace = true, optional = true }
+accesskit-fast = { workspace = true, optional = true }
 gpui.workspace = true
 gpui-fast = { workspace = true, optional = true }
 anyhow.workspace = true

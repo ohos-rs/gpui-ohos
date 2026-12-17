@@ -1,6 +1,6 @@
 // Copyright 2022-2025 Zed Industries, Inc.; Copyright 2026 Longbridge.
 // SPDX-License-Identifier: Apache-2.0
-// Adapted from gpui-fast-wgpu 0.1.13 for the OHOS vertex-buffer renderer.
+// Adapted from gpui-fast-wgpu 0.1.23 for the OHOS vertex-buffer renderer.
 //! The private rounded-clip layer protocol is shared with the Metal renderer:
 //! reserved sprite ids identify drawable groups, each carrying padding-edge geometry.
 //! Every colour pipeline evaluates its stack of padding edges. A disabled
@@ -211,14 +211,13 @@ pub(crate) fn group(scene: &Scene, texture: AtlasTextureId) -> Option<&LayerFram
         .find(|frame| frame.key.0 == key && frame.tile_size == 0)
 }
 
-/// Extend the unchanged upstream WGSL entry points. Path rasterization is
-/// unmasked; paths are masked once, when their premultiplied sprite is drawn.
+/// Extend the unchanged upstream WGSL entry points with rounded-clip masking.
 pub(crate) fn shader(source: &str) -> String {
     let mut source = source.to_owned();
     for name in [
         "fs_quad",
         "fs_shadow",
-        "fs_path",
+        "fs_path_tile",
         "fs_underline",
         "fs_mono_sprite",
         "fs_poly_sprite",
@@ -247,11 +246,7 @@ pub(crate) fn shader(source: &str) -> String {
         } else {
             "fast_clip_color"
         };
-        let premultiplied = if name == "fs_path" {
-            "true"
-        } else {
-            "globals.premultiplied_alpha != 0u"
-        };
+        let premultiplied = "globals.premultiplied_alpha != 0u";
         let mut remaining = &source[body_start + 1..body_end];
         let mut body = String::new();
         while let Some(start) = remaining.find("return ") {

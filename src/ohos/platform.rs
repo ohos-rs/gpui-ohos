@@ -44,26 +44,29 @@ use smallvec::SmallVec;
 use system_state_plugin::{SystemStateBridgePlugin, SystemStateChangedEvent, SystemStateClient};
 use url::Url;
 
+#[cfg(not(feature = "fast"))]
+use crate::Result as GpuiResult;
 use crate::{
     Action, ActivityGuard, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, ClipboardItem,
     ClipboardReadError, CursorStyle, ForegroundExecutor, GestureKinds, GestureTuning, KeyContext,
     Keymap, Menu, MenuItem, OperatingSystem, OwnedMenu, OwnedMenuItem, PathPromptOptions, Platform,
     PlatformDisplay, PlatformGestures, PlatformInfo, PlatformKeyboardLayout,
     PlatformKeyboardMapper, PlatformTarget, PlatformTextSystem, PlatformWindow,
-    PriorityQueueReceiver, Result as GpuiResult, RunnableVariant, ScrollPhysics,
-    SystemNotification, SystemNotificationResponse, Task, ThermalState, WindowAppearance,
-    WindowParams, WindowVisibility,
+    PriorityQueueReceiver, RunnableVariant, ScrollPhysics, SystemNotification,
+    SystemNotificationResponse, Task, ThermalState, WindowAppearance, WindowParams,
+    WindowVisibility,
 };
 
+#[cfg(not(feature = "fast"))]
+use super::screen_capture;
 use super::{
     cursor_visibility::CursorVisibility,
     dispatcher::OhosDispatcher,
     display::OhosDisplay,
     launch::LaunchState,
-    screen_capture,
     text_system::OhosTextSystem,
     wgpu_context::WgpuContext,
-    window::{OhosWindow, OhosWindowContext},
+    window::{window_params_bounds, OhosWindow, OhosWindowContext},
 };
 
 const FILE_ACCESS_LAUNCH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -130,6 +133,8 @@ pub(crate) struct OhosPlatform {
     window_stack_generation: Rc<Cell<u64>>,
     keyboard_layout_change: PlatformEventCallback,
     keyboard_language: Rc<RefCell<Option<String>>>,
+    text_scale_factor: Rc<Cell<f32>>,
+    text_scale_factor_change: PlatformEventCallback,
     appearance_override: Rc<Cell<Option<WindowAppearance>>>,
     clipboard: super::clipboard::OhosClipboard,
     cursor_visibility: Rc<RefCell<CursorVisibility>>,
@@ -370,6 +375,15 @@ fn menu_items(
         .collect()
 }
 
+fn sanitize_text_scale_factor(scale: f64) -> f32 {
+    let scale = scale as f32;
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
 pub(crate) fn appearance_for_color_mode(mode: ColorMode) -> WindowAppearance {
     match mode {
         ColorMode::Dark => WindowAppearance::Dark,
@@ -415,9 +429,14 @@ impl OhosPlatform {
     pub(crate) fn new(app: OpenHarmonyApp, options: super::PlatformOptions) -> Result<Self> {
         let (main_sender, main_receiver) = PriorityQueueReceiver::new();
         let dispatcher = Arc::new(OhosDispatcher::new(main_sender));
-        let background_executor = BackgroundExecutor::new(dispatcher.clone());
         let foreground_executor = ForegroundExecutor::new(dispatcher.clone());
-        let text_system = Arc::new(OhosTextSystem::new(app.config().language));
+        #[cfg(feature = "fast")]
+        let background_executor = foreground_executor.background_executor();
+        #[cfg(not(feature = "fast"))]
+        let background_executor = BackgroundExecutor::new(dispatcher.clone());
+        let initial_config = app.config();
+        let text_system = Arc::new(OhosTextSystem::new(initial_config.language));
+        let initial_text_scale_factor = sanitize_text_scale_factor(initial_config.font_size_scale);
         let event_waker = Arc::new(Mutex::new(app.create_waker()));
         let menu_events = Arc::new(Mutex::new(VecDeque::new()));
         let (menu_click_sender, menu_click_receiver) =
@@ -546,6 +565,8 @@ impl OhosPlatform {
             window_stack_generation: Rc::new(Cell::new(0)),
             keyboard_layout_change: Rc::new(RefCell::new(None)),
             keyboard_language: Rc::new(RefCell::new(None)),
+            text_scale_factor: Rc::new(Cell::new(initial_text_scale_factor)),
+            text_scale_factor_change: Rc::new(RefCell::new(None)),
             appearance_override: Rc::new(Cell::new(None)),
             clipboard,
             cursor_visibility: Rc::new(RefCell::new(CursorVisibility::default())),
@@ -717,6 +738,8 @@ impl OhosPlatform {
                 warn!("Failed to register OpenHarmony menu plugin: {error}");
             }
         }
+        self.text_scale_factor
+            .set(sanitize_text_scale_factor(app.config().font_size_scale));
         *self.app.borrow_mut() = Some(app.clone());
         *self.keyboard_language.borrow_mut() = Some(app.config().language);
         // Seed displays synchronously via OH_NativeDisplayManager (API 14+) before
@@ -1559,6 +1582,14 @@ impl OhosPlatform {
                 }
                 *self.keyboard_layout_change.borrow_mut() = callback;
             }
+            let text_scale = sanitize_text_scale_factor(config.font_size_scale);
+            if (self.text_scale_factor.replace(text_scale) - text_scale).abs() > f32::EPSILON {
+                let mut callback = self.text_scale_factor_change.borrow_mut().take();
+                if let Some(ref mut callback) = callback {
+                    callback();
+                }
+                *self.text_scale_factor_change.borrow_mut() = callback;
+            }
         }
         if matches!(
             event,
@@ -2027,6 +2058,8 @@ impl Clone for OhosPlatform {
             window_stack_generation: self.window_stack_generation.clone(),
             keyboard_layout_change: self.keyboard_layout_change.clone(),
             keyboard_language: self.keyboard_language.clone(),
+            text_scale_factor: self.text_scale_factor.clone(),
+            text_scale_factor_change: self.text_scale_factor_change.clone(),
             appearance_override: self.appearance_override.clone(),
             clipboard: self.clipboard.clone(),
             cursor_visibility: self.cursor_visibility.clone(),
@@ -2063,6 +2096,7 @@ impl Platform for OhosPlatform {
         Some(Rc::new(OhosGestures))
     }
 
+    #[cfg_attr(feature = "fast", allow(deprecated))]
     fn background_executor(&self) -> BackgroundExecutor {
         self.background_executor.clone()
     }
@@ -2268,6 +2302,7 @@ impl Platform for OhosPlatform {
         )
     }
 
+    #[cfg(not(feature = "fast"))]
     fn is_screen_capture_supported(&self) -> bool {
         if !super::device::can_i_use("SystemCapability.Multimedia.Media.AVScreenCapture") {
             return false;
@@ -2285,6 +2320,7 @@ impl Platform for OhosPlatform {
         })
     }
 
+    #[cfg(not(feature = "fast"))]
     fn screen_capture_sources(
         &self,
     ) -> oneshot::Receiver<GpuiResult<Vec<Rc<dyn crate::ScreenCaptureSource>>>> {
@@ -2358,7 +2394,7 @@ impl Platform for OhosPlatform {
                     .atlas()
                     .ok_or_else(|| anyhow::anyhow!("Primary OHOS window has no GPU atlas"))?;
                 let scale = display.scale_factor();
-                let bounds = options.bounds;
+                let bounds = window_params_bounds(&options);
                 let display_id = options
                     .display_id
                     .map(|id| i64::try_from(u64::from(id)))
@@ -2445,6 +2481,14 @@ impl Platform for OhosPlatform {
     fn button_layout(&self) -> Option<gpui::WindowButtonLayout> {
         self.has_window_button_layout()
             .then(gpui::WindowButtonLayout::linux_default)
+    }
+
+    fn text_scale_factor(&self) -> f32 {
+        self.text_scale_factor.get()
+    }
+
+    fn on_text_scale_factor_change(&self, callback: Box<dyn FnMut()>) {
+        *self.text_scale_factor_change.borrow_mut() = Some(callback);
     }
 
     fn window_appearance(&self) -> WindowAppearance {
@@ -2576,11 +2620,12 @@ impl Platform for OhosPlatform {
             .detach();
     }
 
-    fn dismiss_system_notification(&self, tag: &str) {
+    fn dismiss_system_notification(&self, tag: &str) -> Task<()> {
         let Some(app) = self.app.borrow().clone() else {
-            return;
+            return Task::ready(());
         };
         let tag = tag.to_owned();
+        let (done_tx, done_rx) = oneshot::channel();
         self.background_executor
             .spawn(async move {
                 match async { NotificationClient::new(&app)?.dismiss(tag).await }.await {
@@ -2588,8 +2633,12 @@ impl Platform for OhosPlatform {
                     Ok(false) => warn!("OHOS notification dismissal was not accepted"),
                     Err(error) => warn!("Failed to dismiss OHOS notification: {error}"),
                 }
+                let _ = done_tx.send(());
             })
             .detach();
+        self.background_executor.spawn(async move {
+            let _ = done_rx.await;
+        })
     }
 
     fn on_system_notification_response(
@@ -2936,7 +2985,6 @@ impl Platform for OhosPlatform {
         *self.keyboard_layout_change.borrow_mut() = Some(callback);
     }
 
-    #[cfg(feature = "fast")]
     fn debug_state(&self) -> serde_json::Value {
         let gpu = match self.gpu_context.get() {
             None => "initializing",

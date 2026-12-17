@@ -61,6 +61,17 @@ type ResizeCallback = Box<dyn FnMut(Size<Pixels>, f32)>;
 type WindowList = RefCell<Vec<Weak<RefCell<OhosWindow>>>>;
 type WindowIndex = RefCell<FxHashMap<i64, Weak<RefCell<OhosWindow>>>>;
 
+pub(super) fn window_params_bounds(params: &WindowParams) -> Bounds<Pixels> {
+    #[cfg(not(feature = "fast"))]
+    {
+        params.bounds
+    }
+    #[cfg(feature = "fast")]
+    {
+        params.window_bounds.get_bounds()
+    }
+}
+
 pub(crate) struct OhosWindowContext {
     pub(crate) form_factor: super::device::DeviceFormFactor,
     pub(crate) native_menus: bool,
@@ -296,21 +307,69 @@ struct MouseClickState {
     count: usize,
 }
 
+#[cfg(not(feature = "fast"))]
+use accesskit as adapter_accesskit;
+#[cfg(feature = "fast")]
+use accesskit_adapter as adapter_accesskit;
+
+#[cfg(not(feature = "fast"))]
+fn a11y_tree_update_to_adapter(
+    update: accesskit::TreeUpdate,
+) -> Option<adapter_accesskit::TreeUpdate> {
+    Some(update)
+}
+
+#[cfg(feature = "fast")]
+fn a11y_tree_update_to_adapter(
+    mut update: accesskit::TreeUpdate,
+) -> Option<adapter_accesskit::TreeUpdate> {
+    for (_, node) in &mut update.nodes {
+        node.clear_html_id();
+    }
+    serde_json::to_vec(&update)
+        .and_then(|bytes| serde_json::from_slice(&bytes))
+        .map_err(|error| warn!("Failed to bridge accesskit TreeUpdate to OHOS adapter: {error}"))
+        .ok()
+}
+
+#[cfg(not(feature = "fast"))]
+fn a11y_action_from_adapter(
+    request: adapter_accesskit::ActionRequest,
+) -> Option<accesskit::ActionRequest> {
+    Some(request)
+}
+
+#[cfg(feature = "fast")]
+fn a11y_action_from_adapter(
+    request: adapter_accesskit::ActionRequest,
+) -> Option<accesskit::ActionRequest> {
+    serde_json::to_vec(&request)
+        .and_then(|bytes| serde_json::from_slice(&bytes))
+        .map_err(|error| {
+            warn!("Failed to bridge accesskit ActionRequest from OHOS adapter: {error}")
+        })
+        .ok()
+}
+
 struct OhosA11yActivation(Arc<Mutex<A11yCallbacks>>);
 
-impl accesskit::ActivationHandler for OhosA11yActivation {
-    fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
+impl adapter_accesskit::ActivationHandler for OhosA11yActivation {
+    fn request_initial_tree(&mut self) -> Option<adapter_accesskit::TreeUpdate> {
         self.0
             .lock()
             .ok()
             .and_then(|callbacks| (callbacks.activation)())
+            .and_then(a11y_tree_update_to_adapter)
     }
 }
 
 struct OhosA11yAction(Arc<Mutex<A11yCallbacks>>);
 
-impl accesskit::ActionHandler for OhosA11yAction {
-    fn do_action(&mut self, request: accesskit::ActionRequest) {
+impl adapter_accesskit::ActionHandler for OhosA11yAction {
+    fn do_action(&mut self, request: adapter_accesskit::ActionRequest) {
+        let Some(request) = a11y_action_from_adapter(request) else {
+            return;
+        };
         if let Ok(callbacks) = self.0.lock() {
             (callbacks.action)(request);
         }
@@ -679,7 +738,7 @@ impl OhosWindow {
             .borrow()
             .as_ref()
             .is_some_and(|app| app.is_text_input_ready_for(window_id));
-        let bounds = params.bounds;
+        let bounds = window_params_bounds(&params);
         let frames = WindowFrames::new(
             window_id,
             app.clone(),
@@ -1148,6 +1207,8 @@ impl OhosWindow {
                 position,
                 predicted_position: None,
                 force: force.is_finite().then(|| force.clamp(0.0, 1.0)),
+                #[cfg(feature = "fast")]
+                timestamp: None,
             },
             now,
             |input| {
@@ -3871,7 +3932,6 @@ impl HasDisplayHandle for OhosWindowHandle {
 }
 
 impl PlatformWindow for OhosWindowHandle {
-    #[cfg(feature = "fast")]
     fn debug_state(&self) -> serde_json::Value {
         self.with_window(|window| window.debug_state())
     }
@@ -4170,7 +4230,6 @@ impl PlatformWindow for OhosWindowHandle {
 }
 
 impl PlatformWindow for OhosWindow {
-    #[cfg(feature = "fast")]
     fn debug_state(&self) -> serde_json::Value {
         serde_json::json!({
             "window_id": self.window_id,
@@ -4641,6 +4700,9 @@ impl PlatformWindow for OhosWindow {
     fn a11y_tree_update(&self, update: accesskit::TreeUpdate) {
         self.initialize_accessibility();
         if let Some(adapter) = self.a11y_adapter.borrow().as_ref() {
+            let Some(update) = a11y_tree_update_to_adapter(update) else {
+                return;
+            };
             if let Err(error) = adapter.update_if_active(|| update) {
                 warn!("Failed to update OHOS accessibility tree: {error}");
             }

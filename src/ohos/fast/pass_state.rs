@@ -1,6 +1,6 @@
 // Copyright 2022-2025 Zed Industries, Inc.; Copyright 2026 Longbridge.
 // SPDX-License-Identifier: Apache-2.0
-// Adapted from gpui-fast-wgpu 0.1.13 for the OHOS vertex-buffer renderer.
+// Adapted from gpui-fast-wgpu 0.1.23 for the OHOS vertex-buffer renderer.
 //! Render pass state set only when it changes.
 //!
 //! Upstream sets the pipeline and every bind group before each batch's draw.
@@ -21,11 +21,6 @@ pub(crate) struct PassState {
 }
 
 impl PassState {
-    /// Forgets what is bound, for a pass that starts with nothing bound.
-    pub(crate) fn forget(&mut self) {
-        *self = Self::default();
-    }
-
     pub(crate) fn set_pipeline(
         &mut self,
         pass: &mut wgpu::RenderPass<'_>,

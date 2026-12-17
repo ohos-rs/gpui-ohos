@@ -1,5 +1,6 @@
 #[cfg(feature = "audio")]
 mod audio;
+#[cfg(not(feature = "fast"))]
 mod capture_pixels;
 mod clipboard;
 mod credentials;
@@ -18,7 +19,6 @@ mod launch;
 mod mouse_buttons;
 #[cfg(feature = "native-vsync")]
 mod native_frames;
-mod path_targets;
 mod platform;
 mod platform_options;
 #[cfg(feature = "native-input")]
@@ -27,6 +27,7 @@ mod presentation;
 mod quad_pipeline;
 mod raw_file_assets;
 mod render_cache;
+#[cfg(not(feature = "fast"))]
 mod screen_capture;
 #[cfg(feature = "native-input")]
 mod scroll_input;

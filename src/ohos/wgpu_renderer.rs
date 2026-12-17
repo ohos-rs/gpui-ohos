@@ -1,5 +1,4 @@
 use super::{
-    path_targets::PathTargets,
     presentation::Presentation,
     wgpu_atlas::WgpuAtlas,
     wgpu_context::{DeviceErrorState, WgpuContext},
@@ -10,11 +9,11 @@ mod fast;
 
 use bytemuck::{Pod, Zeroable};
 use gpui::{
-    get_gamma_correction_ratios, Background, Bounds, DevicePixels, GpuSpecs, MonochromeSprite,
-    Point, PolychromeSprite, Quad, ScaledPixels, Scene, Shadow, Size, Underline,
+    get_gamma_correction_ratios, Bounds, DevicePixels, GpuSpecs, MonochromeSprite, PathCurve,
+    PathPaint, PathTile, PolychromeSprite, Quad, ScaledPixels, Scene, Shadow, Size, Underline,
 };
 #[cfg(not(feature = "fast"))]
-use gpui::{AtlasTextureId, Path, PrimitiveBatch};
+use gpui::{AtlasTextureId, PrimitiveBatch};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 #[cfg(not(feature = "fast"))]
 use std::cell::RefCell;
@@ -56,19 +55,141 @@ struct GammaParams {
     _pad: [f32; 2],
 }
 
-#[derive(Clone, Debug)]
-#[repr(C)]
-struct PathSprite {
-    bounds: Bounds<ScaledPixels>,
+pub(crate) struct PathDataTexture {
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    width: u32,
+    height: u32,
+    staging: Vec<u8>,
 }
 
-#[derive(Clone, Debug)]
-#[repr(C)]
-struct PathRasterizationVertex {
-    xy_position: Point<ScaledPixels>,
-    st_position: Point<f32>,
-    color: Background,
-    bounds: Bounds<ScaledPixels>,
+impl PathDataTexture {
+    const TEXEL_BYTES: usize = 16;
+
+    pub(crate) fn upload<'a>(
+        slot: &'a mut Option<Self>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        paints: &[PathPaint],
+        curves: &[PathCurve],
+    ) -> anyhow::Result<&'a wgpu::BindGroup> {
+        const {
+            assert!(size_of::<PathPaint>() == 112);
+            assert!(std::mem::offset_of!(PathPaint, bounds) == 0);
+            assert!(std::mem::offset_of!(PathPaint, content_mask) == 16);
+            assert!(std::mem::offset_of!(PathPaint, color) == 32);
+            assert!(std::mem::offset_of!(PathPaint, even_odd) == 104);
+            assert!(size_of::<PathCurve>() == 40);
+            assert!(std::mem::offset_of!(PathCurve, p0) == 0);
+            assert!(std::mem::offset_of!(PathCurve, p1) == 8);
+            assert!(std::mem::offset_of!(PathCurve, a) == 16);
+            assert!(std::mem::offset_of!(PathCurve, b) == 24);
+            assert!(std::mem::offset_of!(PathCurve, sign) == 32);
+        }
+        let paint_bytes = unsafe { WgpuRenderer::instance_bytes(paints) };
+        let curve_bytes = unsafe { WgpuRenderer::instance_bytes(curves) };
+        let curve_word_base = u32::try_from(4usize + paints.len() * 28)
+            .map_err(|_| anyhow::anyhow!("path paint data exceeds u32 word index"))?;
+        let total_bytes = Self::TEXEL_BYTES
+            .checked_add(paint_bytes.len())
+            .and_then(|n| n.checked_add(curve_bytes.len()))
+            .ok_or_else(|| anyhow::anyhow!("path data size overflow"))?;
+        let required_texels = total_bytes.div_ceil(Self::TEXEL_BYTES).max(1);
+        let max_dim = device.limits().max_texture_dimension_2d as usize;
+        anyhow::ensure!(
+            required_texels <= max_dim.saturating_mul(max_dim),
+            "path data ({required_texels} texels) exceeds max 2D texture capacity"
+        );
+
+        let needs_realloc = slot.as_ref().is_none_or(|existing| {
+            (existing.width as usize).saturating_mul(existing.height as usize) < required_texels
+        });
+        if needs_realloc {
+            let target_texels = required_texels
+                .next_power_of_two()
+                .max(256)
+                .min(max_dim.saturating_mul(max_dim));
+            let width = target_texels.min(max_dim).max(1) as u32;
+            let height = target_texels.div_ceil(width as usize).min(max_dim).max(1) as u32;
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("path_data_texture"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Uint,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("path_data_bind_group"),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                }],
+            });
+            let staging = slot.take().map(|old| old.staging).unwrap_or_default();
+            *slot = Some(Self {
+                texture,
+                bind_group,
+                width,
+                height,
+                staging,
+            });
+        }
+
+        let data = slot.as_mut().expect("path data texture allocated");
+        let (upload_width, upload_rows) = if required_texels <= data.width as usize {
+            (required_texels as u32, 1u32)
+        } else {
+            (
+                data.width,
+                required_texels.div_ceil(data.width as usize) as u32,
+            )
+        };
+        let upload_bytes = (upload_width as usize) * (upload_rows as usize) * Self::TEXEL_BYTES;
+        data.staging.clear();
+        data.staging.reserve(upload_bytes);
+        let header: [u32; 4] = [curve_word_base, 0, 0, 0];
+        data.staging.extend_from_slice(bytemuck::bytes_of(&header));
+        data.staging.extend_from_slice(paint_bytes);
+        data.staging.extend_from_slice(curve_bytes);
+        data.staging.resize(upload_bytes, 0);
+
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &data.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &data.staging,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(upload_width * Self::TEXEL_BYTES as u32),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: upload_width,
+                height: upload_rows,
+                depth_or_array_layers: 1,
+            },
+        );
+        Ok(&data.bind_group)
+    }
+
+    #[cfg(feature = "fast")]
+    pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {
+        &self.bind_group
+    }
 }
 
 pub struct WgpuSurfaceConfig {
@@ -81,7 +202,6 @@ pub struct WgpuSurfaceConfig {
 pub(super) struct PipelineKey {
     surface_format: wgpu::TextureFormat,
     alpha_mode: wgpu::CompositeAlphaMode,
-    path_sample_count: u32,
     dual_source_blending: bool,
 }
 
@@ -90,8 +210,7 @@ pub(super) struct WgpuPipelines {
     solid_quads: wgpu::RenderPipeline,
     rect_quads: wgpu::RenderPipeline,
     shadows: wgpu::RenderPipeline,
-    path_rasterization: wgpu::RenderPipeline,
-    paths: wgpu::RenderPipeline,
+    path_tiles: wgpu::RenderPipeline,
     underlines: wgpu::RenderPipeline,
     mono_sprites: wgpu::RenderPipeline,
     subpixel_sprites: Option<wgpu::RenderPipeline>,
@@ -102,6 +221,7 @@ pub(super) struct WgpuPipelines {
 pub(super) struct WgpuBindGroupLayouts {
     globals: wgpu::BindGroupLayout,
     textures: wgpu::BindGroupLayout,
+    path_data: wgpu::BindGroupLayout,
     #[cfg(feature = "fast")]
     rounded_clip: fast::rounded_clip::Bindings,
 }
@@ -116,6 +236,7 @@ struct InstanceBinding {
 struct SceneInstanceBindings {
     quads: InstanceBinding,
     shadows: InstanceBinding,
+    path_tiles: InstanceBinding,
     underlines: InstanceBinding,
     monochrome_sprites: InstanceBinding,
     subpixel_sprites: InstanceBinding,
@@ -132,17 +253,15 @@ pub struct WgpuRenderer {
     pipelines: Arc<WgpuPipelines>,
     bind_group_layouts: WgpuBindGroupLayouts,
     atlas: Arc<WgpuAtlas>,
+    #[cfg(feature = "fast")]
     atlas_sampler: wgpu::Sampler,
     globals_buffer: wgpu::Buffer,
-    path_globals_offset: u64,
     gamma_offset: u64,
     globals_bind_group: wgpu::BindGroup,
-    path_globals_bind_group: wgpu::BindGroup,
     instance_buffer: wgpu::Buffer,
     instance_buffer_capacity: u64,
     #[cfg(not(feature = "fast"))]
     instance_buffer_alignment: u64,
-    path_targets: Option<PathTargets>,
     rendering_params: RenderingParameters,
     adapter_info: wgpu::AdapterInfo,
     #[cfg(feature = "fast")]
@@ -150,11 +269,15 @@ pub struct WgpuRenderer {
     #[cfg(feature = "fast")]
     dynamic_textures: Arc<super::dynamic_textures::DynamicTextures>,
     #[cfg(not(feature = "fast"))]
-    path_vertices: RefCell<Vec<PathRasterizationVertex>>,
+    path_data: Option<PathDataTexture>,
     #[cfg(not(feature = "fast"))]
-    path_sprites: RefCell<Vec<PathSprite>>,
+    path_paints: Vec<PathPaint>,
     #[cfg(not(feature = "fast"))]
-    path_batch_bounds: RefCell<Vec<Bounds<ScaledPixels>>>,
+    path_curves: Vec<PathCurve>,
+    #[cfg(not(feature = "fast"))]
+    path_tiles: Vec<PathTile>,
+    #[cfg(not(feature = "fast"))]
+    path_tile_starts: Vec<usize>,
     #[cfg(not(feature = "fast"))]
     polychrome_sprites: RefCell<Vec<PolychromeSprite>>,
 }
@@ -305,13 +428,11 @@ impl WgpuRenderer {
         bind_group_layouts: &WgpuBindGroupLayouts,
         surface_format: wgpu::TextureFormat,
         alpha_mode: wgpu::CompositeAlphaMode,
-        path_sample_count: u32,
         dual_source_blending: bool,
     ) -> Arc<WgpuPipelines> {
         let key = PipelineKey {
             surface_format,
             alpha_mode,
-            path_sample_count,
             dual_source_blending,
         };
         let shader = context.render_shader.get_or_init(|| {
@@ -336,7 +457,6 @@ impl WgpuRenderer {
                 bind_group_layouts,
                 surface_format,
                 alpha_mode,
-                path_sample_count,
                 dual_source_blending,
             )
         })
@@ -366,7 +486,7 @@ impl WgpuRenderer {
         let queue = Arc::clone(&context.queue);
         let dual_source_blending = context.supports_dual_source_blending();
 
-        let rendering_params = RenderingParameters::new(&context.adapter, surface_format);
+        let rendering_params = RenderingParameters::new();
         let bind_group_layouts = context
             .render_layouts
             .get_or_init(|| Self::create_bind_group_layouts(&device))
@@ -377,11 +497,10 @@ impl WgpuRenderer {
             &bind_group_layouts,
             surface_format,
             alpha_mode,
-            rendering_params.path_sample_count,
             dual_source_blending,
         );
 
-        let (atlas, atlas_sampler) = if let Some(atlas) = existing_atlas {
+        let (atlas, _atlas_sampler) = if let Some(atlas) = existing_atlas {
             let (_, sampler) = atlas.render_resources();
             (atlas, sampler)
         } else {
@@ -404,8 +523,7 @@ impl WgpuRenderer {
         let uniform_alignment = device.limits().min_uniform_buffer_offset_alignment as u64;
         let globals_size = std::mem::size_of::<GlobalParams>() as u64;
         let gamma_size = std::mem::size_of::<GammaParams>() as u64;
-        let path_globals_offset = globals_size.next_multiple_of(uniform_alignment);
-        let gamma_offset = (path_globals_offset + globals_size).next_multiple_of(uniform_alignment);
+        let gamma_offset = globals_size.next_multiple_of(uniform_alignment);
 
         let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals_buffer"),
@@ -447,29 +565,6 @@ impl WgpuRenderer {
             ],
         });
 
-        let path_globals_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("path_globals_bind_group"),
-            layout: &bind_group_layouts.globals,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &globals_buffer,
-                        offset: path_globals_offset,
-                        size: Some(NonZeroU64::new(globals_size).unwrap()),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &globals_buffer,
-                        offset: gamma_offset,
-                        size: Some(NonZeroU64::new(gamma_size).unwrap()),
-                    }),
-                },
-            ],
-        });
-
         let adapter_info = context.adapter.get_info();
 
         let renderer = Self {
@@ -482,17 +577,15 @@ impl WgpuRenderer {
             pipelines,
             bind_group_layouts,
             atlas,
-            atlas_sampler,
+            #[cfg(feature = "fast")]
+            atlas_sampler: _atlas_sampler,
             globals_buffer,
-            path_globals_offset,
             gamma_offset,
             globals_bind_group,
-            path_globals_bind_group,
             instance_buffer,
             instance_buffer_capacity: initial_instance_buffer_capacity,
             #[cfg(not(feature = "fast"))]
             instance_buffer_alignment,
-            path_targets: None,
             rendering_params,
             adapter_info,
             #[cfg(feature = "fast")]
@@ -500,11 +593,15 @@ impl WgpuRenderer {
             #[cfg(feature = "fast")]
             dynamic_textures: context.dynamic_textures.clone(),
             #[cfg(not(feature = "fast"))]
-            path_vertices: RefCell::new(Vec::new()),
+            path_data: None,
             #[cfg(not(feature = "fast"))]
-            path_sprites: RefCell::new(Vec::new()),
+            path_paints: Vec::new(),
             #[cfg(not(feature = "fast"))]
-            path_batch_bounds: RefCell::new(Vec::new()),
+            path_curves: Vec::new(),
+            #[cfg(not(feature = "fast"))]
+            path_tiles: Vec::new(),
+            #[cfg(not(feature = "fast"))]
+            path_tile_starts: Vec::new(),
             #[cfg(not(feature = "fast"))]
             polychrome_sprites: RefCell::new(Vec::new()),
         };
@@ -566,9 +663,24 @@ impl WgpuRenderer {
             ],
         });
 
+        let path_data = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("path_data_layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+
         WgpuBindGroupLayouts {
             globals,
             textures,
+            path_data,
             #[cfg(feature = "fast")]
             rounded_clip: fast::rounded_clip::Bindings::new(device),
         }
@@ -660,141 +772,18 @@ impl WgpuRenderer {
     }
 
     fn shadow_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
-        const ATTRIBUTES: [wgpu::VertexAttribute; 8] = [
-            wgpu::VertexAttribute {
-                offset: 0,
-                shader_location: 0,
-                format: wgpu::VertexFormat::Uint32,
-            },
-            wgpu::VertexAttribute {
-                offset: 4,
-                shader_location: 1,
-                format: wgpu::VertexFormat::Float32,
-            },
-            wgpu::VertexAttribute {
-                offset: 8,
-                shader_location: 2,
-                format: wgpu::VertexFormat::Float32x2,
-            },
-            wgpu::VertexAttribute {
-                offset: 16,
-                shader_location: 3,
-                format: wgpu::VertexFormat::Float32x2,
-            },
-            wgpu::VertexAttribute {
-                offset: 24,
-                shader_location: 4,
-                format: wgpu::VertexFormat::Float32x4,
-            },
-            wgpu::VertexAttribute {
-                offset: 40,
-                shader_location: 5,
-                format: wgpu::VertexFormat::Float32x2,
-            },
-            wgpu::VertexAttribute {
-                offset: 48,
-                shader_location: 6,
-                format: wgpu::VertexFormat::Float32x2,
-            },
-            wgpu::VertexAttribute {
-                offset: 56,
-                shader_location: 7,
-                format: wgpu::VertexFormat::Float32x4,
-            },
-        ];
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Shadow>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &ATTRIBUTES,
+        const {
+            assert!(size_of::<Shadow>() == 112);
+            assert!(std::mem::offset_of!(Shadow, order) == 0);
+            assert!(std::mem::offset_of!(Shadow, blur_radius) == 4);
+            assert!(std::mem::offset_of!(Shadow, bounds) == 8);
+            assert!(std::mem::offset_of!(Shadow, corner_radii) == 24);
+            assert!(std::mem::offset_of!(Shadow, content_mask) == 40);
+            assert!(std::mem::offset_of!(Shadow, color) == 56);
+            assert!(std::mem::offset_of!(Shadow, shape_bounds) == 72);
+            assert!(std::mem::offset_of!(Shadow, shape_corner_radii) == 88);
+            assert!(std::mem::offset_of!(Shadow, inset) == 104);
         }
-    }
-
-    fn path_rasterization_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
-        const ATTRIBUTES: [wgpu::VertexAttribute; 11] = [
-            wgpu::VertexAttribute {
-                offset: 0,
-                shader_location: 0,
-                format: wgpu::VertexFormat::Float32x2,
-            },
-            wgpu::VertexAttribute {
-                offset: 8,
-                shader_location: 1,
-                format: wgpu::VertexFormat::Float32x2,
-            },
-            wgpu::VertexAttribute {
-                offset: 16,
-                shader_location: 2,
-                format: wgpu::VertexFormat::Uint32x2,
-            },
-            wgpu::VertexAttribute {
-                offset: 24,
-                shader_location: 3,
-                format: wgpu::VertexFormat::Float32x4,
-            },
-            wgpu::VertexAttribute {
-                offset: 40,
-                shader_location: 4,
-                format: wgpu::VertexFormat::Float32,
-            },
-            wgpu::VertexAttribute {
-                offset: 44,
-                shader_location: 5,
-                format: wgpu::VertexFormat::Float32x4,
-            },
-            wgpu::VertexAttribute {
-                offset: 60,
-                shader_location: 6,
-                format: wgpu::VertexFormat::Float32,
-            },
-            wgpu::VertexAttribute {
-                offset: 64,
-                shader_location: 7,
-                format: wgpu::VertexFormat::Float32x4,
-            },
-            wgpu::VertexAttribute {
-                offset: 80,
-                shader_location: 8,
-                format: wgpu::VertexFormat::Float32,
-            },
-            wgpu::VertexAttribute {
-                offset: 88,
-                shader_location: 9,
-                format: wgpu::VertexFormat::Float32x2,
-            },
-            wgpu::VertexAttribute {
-                offset: 96,
-                shader_location: 10,
-                format: wgpu::VertexFormat::Float32x2,
-            },
-        ];
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<PathRasterizationVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &ATTRIBUTES,
-        }
-    }
-
-    fn path_sprite_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
-        const ATTRIBUTES: [wgpu::VertexAttribute; 2] = [
-            wgpu::VertexAttribute {
-                offset: 0,
-                shader_location: 0,
-                format: wgpu::VertexFormat::Float32x2,
-            },
-            wgpu::VertexAttribute {
-                offset: 8,
-                shader_location: 1,
-                format: wgpu::VertexFormat::Float32x2,
-            },
-        ];
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<PathSprite>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &ATTRIBUTES,
-        }
-    }
-
-    fn underline_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: [wgpu::VertexAttribute; 9] = [
             wgpu::VertexAttribute {
                 offset: 0,
@@ -804,7 +793,118 @@ impl WgpuRenderer {
             wgpu::VertexAttribute {
                 offset: 4,
                 shader_location: 1,
+                format: wgpu::VertexFormat::Float32,
+            },
+            wgpu::VertexAttribute {
+                offset: 8,
+                shader_location: 2,
+                format: wgpu::VertexFormat::Float32x4,
+            },
+            wgpu::VertexAttribute {
+                offset: 24,
+                shader_location: 3,
+                format: wgpu::VertexFormat::Float32x4,
+            },
+            wgpu::VertexAttribute {
+                offset: 40,
+                shader_location: 4,
+                format: wgpu::VertexFormat::Float32x4,
+            },
+            wgpu::VertexAttribute {
+                offset: 56,
+                shader_location: 5,
+                format: wgpu::VertexFormat::Float32x4,
+            },
+            wgpu::VertexAttribute {
+                offset: 72,
+                shader_location: 6,
+                format: wgpu::VertexFormat::Float32x4,
+            },
+            wgpu::VertexAttribute {
+                offset: 88,
+                shader_location: 7,
+                format: wgpu::VertexFormat::Float32x4,
+            },
+            wgpu::VertexAttribute {
+                offset: 104,
+                shader_location: 8,
                 format: wgpu::VertexFormat::Uint32,
+            },
+        ];
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Shadow>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &ATTRIBUTES,
+        }
+    }
+
+    fn path_tile_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+        const {
+            assert!(size_of::<PathTile>() == 56);
+            assert!(std::mem::offset_of!(PathTile, paint) == 0);
+            assert!(std::mem::offset_of!(PathTile, curve_start) == 4);
+            assert!(std::mem::offset_of!(PathTile, curve_count) == 8);
+            assert!(std::mem::offset_of!(PathTile, backdrop) == 12);
+            assert!(std::mem::offset_of!(PathTile, top_left) == 16);
+            assert!(std::mem::offset_of!(PathTile, bottom_right) == 24);
+            assert!(std::mem::offset_of!(PathTile, reference) == 32);
+            assert!(std::mem::offset_of!(PathTile, curves_top_left) == 40);
+            assert!(std::mem::offset_of!(PathTile, curves_bottom_right) == 48);
+        }
+        const ATTRIBUTES: [wgpu::VertexAttribute; 5] = [
+            wgpu::VertexAttribute {
+                offset: 0,
+                shader_location: 0,
+                format: wgpu::VertexFormat::Uint32x3,
+            },
+            wgpu::VertexAttribute {
+                offset: 12,
+                shader_location: 1,
+                format: wgpu::VertexFormat::Sint32,
+            },
+            wgpu::VertexAttribute {
+                offset: 16,
+                shader_location: 2,
+                format: wgpu::VertexFormat::Float32x4,
+            },
+            wgpu::VertexAttribute {
+                offset: 32,
+                shader_location: 3,
+                format: wgpu::VertexFormat::Float32x2,
+            },
+            wgpu::VertexAttribute {
+                offset: 40,
+                shader_location: 4,
+                format: wgpu::VertexFormat::Float32x4,
+            },
+        ];
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<PathTile>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &ATTRIBUTES,
+        }
+    }
+
+    fn underline_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+        const {
+            assert!(size_of::<Underline>() == 64);
+            assert!(std::mem::offset_of!(Underline, order) == 0);
+            assert!(std::mem::offset_of!(Underline, bounds) == 8);
+            assert!(std::mem::offset_of!(Underline, content_mask) == 24);
+            assert!(std::mem::offset_of!(Underline, color) == 40);
+            assert!(std::mem::offset_of!(Underline, thickness) == 56);
+            assert!(std::mem::offset_of!(Underline, wavy) == 60);
+        }
+        const ATTRIBUTES: [wgpu::VertexAttribute; 9] = [
+            wgpu::VertexAttribute {
+                offset: 0,
+                shader_location: 0,
+                format: wgpu::VertexFormat::Uint32,
+            },
+            wgpu::VertexAttribute {
+                offset: 4,
+                shader_location: 1,
+                format: wgpu::VertexFormat::Float32,
             },
             wgpu::VertexAttribute {
                 offset: 8,
@@ -852,7 +952,7 @@ impl WgpuRenderer {
     fn mono_sprite_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
         const {
             assert!(std::mem::offset_of!(MonochromeSprite, order) == 0);
-            assert!(std::mem::offset_of!(MonochromeSprite, pad) == 4);
+            assert!(std::mem::offset_of!(MonochromeSprite, animation) == 4);
             assert!(std::mem::offset_of!(MonochromeSprite, tile) == 8);
             assert!(std::mem::offset_of!(MonochromeSprite, bounds) == 40);
             assert!(std::mem::offset_of!(MonochromeSprite, content_mask) == 56);
@@ -1026,7 +1126,6 @@ impl WgpuRenderer {
         layouts: &WgpuBindGroupLayouts,
         surface_format: wgpu::TextureFormat,
         alpha_mode: wgpu::CompositeAlphaMode,
-        path_sample_count: u32,
         dual_source_blending: bool,
     ) -> WgpuPipelines {
         let blend_mode = match alpha_mode {
@@ -1049,7 +1148,6 @@ impl WgpuRenderer {
                                vertex_buffers: &[wgpu::VertexBufferLayout<'_>],
                                topology: wgpu::PrimitiveTopology,
                                color_targets: &[Option<wgpu::ColorTargetState>],
-                               sample_count: u32,
                                constants: &[(&str, f64)]| {
             let vertex_buffers = vertex_buffers.iter().cloned().map(Some).collect::<Vec<_>>();
             let bind_group_layouts = bind_group_layouts
@@ -1099,7 +1197,7 @@ impl WgpuRenderer {
                 },
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState {
-                    count: sample_count,
+                    count: 1,
                     mask: !0,
                     alpha_to_coverage_enabled: false,
                 },
@@ -1116,7 +1214,6 @@ impl WgpuRenderer {
             &[Self::quad_vertex_layout()],
             wgpu::PrimitiveTopology::TriangleStrip,
             &[Some(color_target.clone())],
-            1,
             &[],
         );
 
@@ -1128,7 +1225,6 @@ impl WgpuRenderer {
             &[Self::quad_vertex_layout()],
             wgpu::PrimitiveTopology::TriangleStrip,
             &[Some(color_target.clone())],
-            1,
             &[("SOLID_QUAD", 1.0)],
         );
 
@@ -1140,7 +1236,6 @@ impl WgpuRenderer {
             &[Self::quad_vertex_layout()],
             wgpu::PrimitiveTopology::TriangleStrip,
             &[Some(color_target.clone())],
-            1,
             &[("SOLID_QUAD", 1.0), ("RECT_QUAD", 1.0)],
         );
 
@@ -1152,52 +1247,17 @@ impl WgpuRenderer {
             &[Self::shadow_vertex_layout()],
             wgpu::PrimitiveTopology::TriangleStrip,
             &[Some(color_target.clone())],
-            1,
             &[],
         );
 
-        let path_rasterization = create_pipeline(
-            "path_rasterization",
-            "vs_path_rasterization",
-            "fs_path_rasterization",
-            &[&layouts.globals],
-            &[Self::path_rasterization_vertex_layout()],
-            wgpu::PrimitiveTopology::TriangleList,
-            &[Some(wgpu::ColorTargetState {
-                format: surface_format,
-                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            path_sample_count,
-            &[],
-        );
-
-        let paths_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
-
-        let paths = create_pipeline(
-            "paths",
-            "vs_path",
-            "fs_path",
-            &[&layouts.globals, &layouts.textures],
-            &[Self::path_sprite_vertex_layout()],
+        let path_tiles = create_pipeline(
+            "path_tiles",
+            "vs_path_tile",
+            "fs_path_tile",
+            &[&layouts.globals, &layouts.path_data],
+            &[Self::path_tile_vertex_layout()],
             wgpu::PrimitiveTopology::TriangleStrip,
-            &[Some(wgpu::ColorTargetState {
-                format: surface_format,
-                blend: Some(paths_blend),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            1,
+            &[Some(color_target.clone())],
             &[],
         );
 
@@ -1209,7 +1269,6 @@ impl WgpuRenderer {
             &[Self::underline_vertex_layout()],
             wgpu::PrimitiveTopology::TriangleStrip,
             &[Some(color_target.clone())],
-            1,
             &[],
         );
 
@@ -1221,7 +1280,6 @@ impl WgpuRenderer {
             &[Self::mono_sprite_vertex_layout()],
             wgpu::PrimitiveTopology::TriangleStrip,
             &[Some(color_target.clone())],
-            1,
             &[],
         );
 
@@ -1251,7 +1309,6 @@ impl WgpuRenderer {
                     blend: Some(subpixel_blend),
                     write_mask: wgpu::ColorWrites::COLOR,
                 })],
-                1,
                 &[],
             ))
         } else {
@@ -1266,7 +1323,6 @@ impl WgpuRenderer {
             &[Self::poly_sprite_vertex_layout()],
             wgpu::PrimitiveTopology::TriangleStrip,
             &[Some(color_target.clone())],
-            1,
             &[],
         );
 
@@ -1275,8 +1331,7 @@ impl WgpuRenderer {
             solid_quads,
             rect_quads,
             shadows,
-            path_rasterization,
-            paths,
+            path_tiles,
             underlines,
             mono_sprites,
             subpixel_sprites,
@@ -1312,7 +1367,6 @@ impl WgpuRenderer {
                 }
             }
 
-            self.path_targets = None;
             #[cfg(feature = "fast")]
             {
                 self.fast_frame = fast::frame::FrameState::default();
@@ -1333,7 +1387,6 @@ impl WgpuRenderer {
     /// and GPU buffers across OHOS `SurfaceDestroy` / `SurfaceCreate` transitions.
     pub fn unconfigure_surface(&mut self) {
         self.surface = None;
-        self.path_targets = None;
         #[cfg(feature = "fast")]
         {
             self.fast_frame = fast::frame::FrameState::default();
@@ -1358,10 +1411,6 @@ impl WgpuRenderer {
 
         let format_changed = surface_config.format != self.surface_config.format;
         let alpha_mode_changed = surface_config.alpha_mode != self.surface_config.alpha_mode;
-        if format_changed {
-            self.rendering_params =
-                RenderingParameters::new(&context.adapter, surface_config.format);
-        }
         if format_changed || alpha_mode_changed {
             self.pipelines = Self::get_or_create_pipelines(
                 context,
@@ -1369,7 +1418,6 @@ impl WgpuRenderer {
                 &self.bind_group_layouts,
                 surface_config.format,
                 surface_config.alpha_mode,
-                self.rendering_params.path_sample_count,
                 context.supports_dual_source_blending(),
             );
         }
@@ -1400,18 +1448,9 @@ impl WgpuRenderer {
             },
             pad: 0,
         };
-        let path_globals = GlobalParams {
-            premultiplied_alpha: 0,
-            ..globals
-        };
 
         self.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
-        self.queue.write_buffer(
-            &self.globals_buffer,
-            self.path_globals_offset,
-            bytemuck::bytes_of(&path_globals),
-        );
 
         if include_gamma {
             let gamma_params = GammaParams {
@@ -1524,17 +1563,42 @@ impl WgpuRenderer {
         frame_view: &wgpu::TextureView,
         frame: wgpu::SurfaceTexture,
     ) -> Presentation {
-        // Retain targets across path frames, but allocate nothing for windows that
-        // never draw paths. Resize invalidates them before the next path frame.
-        if !scene.paths.is_empty() && self.path_targets.is_none() {
-            self.path_targets = Some(PathTargets::new(
-                &self.device,
-                &self.surface_config,
-                self.rendering_params.path_sample_count,
-                &self.bind_group_layouts.textures,
-                &self.atlas_sampler,
-            ));
+        self.path_paints.clear();
+        self.path_curves.clear();
+        self.path_tiles.clear();
+        self.path_tile_starts.clear();
+        if !scene.paths.is_empty() {
+            self.path_tile_starts.reserve(scene.paths.len() + 1);
+            for path in &scene.paths {
+                self.path_tile_starts.push(self.path_tiles.len());
+                path.append_to(
+                    &mut self.path_paints,
+                    &mut self.path_curves,
+                    &mut self.path_tiles,
+                );
+            }
+            self.path_tile_starts.push(self.path_tiles.len());
         }
+
+        let path_bind_group = if !self.path_paints.is_empty() {
+            match PathDataTexture::upload(
+                &mut self.path_data,
+                &self.device,
+                &self.queue,
+                &self.bind_group_layouts.path_data,
+                &self.path_paints,
+                &self.path_curves,
+            ) {
+                Ok(bind_group) => Some(bind_group.clone()),
+                Err(error) => {
+                    log::error!("WgpuRenderer: failed to upload path data: {error:#}");
+                    self.queue.present(frame);
+                    return Presentation::Unavailable;
+                }
+            }
+        } else {
+            None
+        };
 
         loop {
             let mut instance_offset: u64 = 0;
@@ -1551,7 +1615,6 @@ impl WgpuRenderer {
                 self.grow_instance_buffer();
                 continue;
             };
-            let mut overflow = false;
 
             let mut encoder = self
                 .device
@@ -1559,22 +1622,7 @@ impl WgpuRenderer {
                     label: Some("main_encoder"),
                 });
 
-            let mut rasterized_paths_end = 0;
-            if !scene.paths.is_empty() {
-                let initial_paths = self.next_coalesced_path_range(scene, 0);
-                if !initial_paths.is_empty() {
-                    if !self.draw_paths_to_intermediate(
-                        &mut encoder,
-                        &scene.paths[initial_paths.clone()],
-                        &mut instance_offset,
-                    ) {
-                        overflow = true;
-                    }
-                    rasterized_paths_end = initial_paths.end;
-                }
-            }
-
-            if !overflow {
+            {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("main_pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1592,113 +1640,74 @@ impl WgpuRenderer {
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
 
                 for batch in scene.batches() {
-                    let ok = match batch {
+                    match batch {
                         PrimitiveBatch::Quads(range) => {
-                            self.draw_quads(range, instance_bindings.quads, &scene.quads, &mut pass)
+                            self.draw_quads(
+                                range,
+                                instance_bindings.quads,
+                                &scene.quads,
+                                &mut pass,
+                            );
                         }
-                        PrimitiveBatch::Shadows(range) => self.draw_instances(
-                            range,
-                            instance_bindings.shadows,
-                            &self.pipelines.shadows,
-                            &mut pass,
-                        ),
+                        PrimitiveBatch::Shadows(range) => {
+                            self.draw_instances(
+                                range,
+                                instance_bindings.shadows,
+                                &self.pipelines.shadows,
+                                &mut pass,
+                            );
+                        }
                         PrimitiveBatch::Paths(range) => {
-                            let paths = &scene.paths[range.clone()];
-                            if paths.is_empty() {
+                            if range.is_empty() || self.path_tile_starts.is_empty() {
                                 continue;
                             }
-
-                            if range.end > rasterized_paths_end {
-                                drop(pass);
-
-                                let next_paths = self.next_coalesced_path_range(scene, range.start);
-                                let did_draw = self.draw_paths_to_intermediate(
-                                    &mut encoder,
-                                    &scene.paths[next_paths.clone()],
-                                    &mut instance_offset,
+                            let tile_range = self.path_tile_starts[range.start]
+                                ..self.path_tile_starts[range.end];
+                            if let Some(path_bind_group) = path_bind_group.as_ref() {
+                                self.draw_instances_with_texture(
+                                    tile_range,
+                                    instance_bindings.path_tiles,
+                                    path_bind_group,
+                                    &self.pipelines.path_tiles,
+                                    &mut pass,
                                 );
-                                rasterized_paths_end = next_paths.end;
-
-                                pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                                    label: Some("main_pass_continued"),
-                                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                        view: frame_view,
-                                        resolve_target: None,
-                                        ops: wgpu::Operations {
-                                            load: wgpu::LoadOp::Load,
-                                            store: wgpu::StoreOp::Store,
-                                        },
-                                        depth_slice: None,
-                                    })],
-                                    depth_stencil_attachment: None,
-                                    ..Default::default()
-                                });
-                                pass.set_bind_group(0, &self.globals_bind_group, &[]);
-
-                                if !did_draw {
-                                    overflow = true;
-                                    break;
-                                }
                             }
-
-                            self.draw_paths_from_intermediate(
-                                paths,
-                                &mut instance_offset,
-                                &mut pass,
-                            )
                         }
-                        PrimitiveBatch::Underlines(range) => self.draw_instances(
-                            range,
-                            instance_bindings.underlines,
-                            &self.pipelines.underlines,
-                            &mut pass,
-                        ),
-                        PrimitiveBatch::MonochromeSprites { texture_id, range } => self
-                            .draw_monochrome_sprites(
+                        PrimitiveBatch::Underlines(range) => {
+                            self.draw_instances(
+                                range,
+                                instance_bindings.underlines,
+                                &self.pipelines.underlines,
+                                &mut pass,
+                            );
+                        }
+                        PrimitiveBatch::MonochromeSprites { texture_id, range } => {
+                            self.draw_monochrome_sprites(
                                 range,
                                 texture_id,
                                 instance_bindings.monochrome_sprites,
                                 &mut pass,
-                            ),
-                        PrimitiveBatch::SubpixelSprites { texture_id, range } => self
-                            .draw_subpixel_sprites(
+                            );
+                        }
+                        PrimitiveBatch::SubpixelSprites { texture_id, range } => {
+                            self.draw_subpixel_sprites(
                                 range,
                                 texture_id,
                                 instance_bindings.subpixel_sprites,
                                 &mut pass,
-                            ),
-                        PrimitiveBatch::PolychromeSprites { texture_id, range } => self
-                            .draw_polychrome_sprites(
+                            );
+                        }
+                        PrimitiveBatch::PolychromeSprites { texture_id, range } => {
+                            self.draw_polychrome_sprites(
                                 range,
                                 texture_id,
                                 instance_bindings.polychrome_sprites,
                                 &mut pass,
-                            ),
-                        PrimitiveBatch::Surfaces(_surfaces) => {
-                            // Surfaces are macOS-only for video playback
-                            // Not implemented for Linux/wgpu
-                            true
+                            );
                         }
-                    };
-                    if !ok {
-                        overflow = true;
-                        break;
+                        PrimitiveBatch::Surfaces(_) | PrimitiveBatch::NativeViews(_) => {}
                     }
                 }
-            }
-
-            if overflow {
-                drop(encoder);
-                if self.instance_buffer_capacity >= 256 * 1024 * 1024 {
-                    log::error!(
-                        "instance buffer size grew too large: {}",
-                        self.instance_buffer_capacity
-                    );
-                    self.queue.present(frame);
-                    return Presentation::Unavailable;
-                }
-                self.grow_instance_buffer();
-                continue;
             }
 
             self.queue.submit(std::iter::once(encoder.finish()));
@@ -1855,6 +1864,7 @@ impl WgpuRenderer {
             [
                 Self::instance_bytes(&scene.quads),
                 Self::instance_bytes(&scene.shadows),
+                Self::instance_bytes(&self.path_tiles),
                 Self::instance_bytes(&scene.underlines),
                 Self::instance_bytes(&scene.monochrome_sprites),
                 Self::instance_bytes(&scene.subpixel_sprites),
@@ -1863,7 +1873,7 @@ impl WgpuRenderer {
         };
         let start = (*instance_offset).next_multiple_of(self.instance_buffer_alignment);
         let mut end = start;
-        let mut offsets = [0; 6];
+        let mut offsets = [0; 7];
         for (offset, bytes) in offsets.iter_mut().zip(data) {
             *offset = end.next_multiple_of(self.instance_buffer_alignment);
             end = (*offset).checked_add((bytes.len() as u64).max(16))?;
@@ -1871,7 +1881,6 @@ impl WgpuRenderer {
         if end > self.instance_buffer_capacity {
             return None;
         }
-        // An empty scene (or a paths-only scene) needs no instance transfer.
         if data.iter().any(|bytes| !bytes.is_empty()) {
             let mut upload = self.queue.write_buffer_with(
                 &self.instance_buffer,
@@ -1903,20 +1912,24 @@ impl WgpuRenderer {
                 offset: offsets[1],
                 stride: std::mem::size_of::<Shadow>() as u64,
             },
-            underlines: InstanceBinding {
+            path_tiles: InstanceBinding {
                 offset: offsets[2],
+                stride: std::mem::size_of::<PathTile>() as u64,
+            },
+            underlines: InstanceBinding {
+                offset: offsets[3],
                 stride: std::mem::size_of::<Underline>() as u64,
             },
             monochrome_sprites: InstanceBinding {
-                offset: offsets[3],
+                offset: offsets[4],
                 stride: std::mem::size_of::<MonochromeSprite>() as u64,
             },
             subpixel_sprites: InstanceBinding {
-                offset: offsets[4],
+                offset: offsets[5],
                 stride: std::mem::size_of::<gpui::SubpixelSprite>() as u64,
             },
             polychrome_sprites: InstanceBinding {
-                offset: offsets[5],
+                offset: offsets[6],
                 stride: std::mem::size_of::<PolychromeSprite>() as u64,
             },
         })
@@ -1931,172 +1944,6 @@ impl WgpuRenderer {
         }
     }
 
-    #[cfg(not(feature = "fast"))]
-    fn padded_path_batch_bounds(paths: &[Path<ScaledPixels>]) -> Bounds<ScaledPixels> {
-        let mut bounds = paths[0].clipped_bounds();
-        for path in paths.iter().skip(1) {
-            bounds = bounds.union(&path.clipped_bounds());
-        }
-        // Pad by 1 device pixel on each side for linear-filtered intermediate sampling.
-        Bounds {
-            origin: Point {
-                x: ScaledPixels(bounds.origin.x.0 - 1.0),
-                y: ScaledPixels(bounds.origin.y.0 - 1.0),
-            },
-            size: Size {
-                width: ScaledPixels(bounds.size.width.0 + 2.0),
-                height: ScaledPixels(bounds.size.height.0 + 2.0),
-            },
-        }
-    }
-
-    #[cfg(not(feature = "fast"))]
-    fn next_coalesced_path_range(&self, scene: &Scene, start_path_index: usize) -> Range<usize> {
-        let mut group_bounds = self.path_batch_bounds.borrow_mut();
-        group_bounds.clear();
-        let mut group_end = start_path_index;
-
-        for batch in scene.batches() {
-            let PrimitiveBatch::Paths(range) = batch else {
-                continue;
-            };
-            if range.end <= start_path_index {
-                continue;
-            }
-            let paths = &scene.paths[range.clone()];
-            if paths.is_empty() {
-                group_end = range.end;
-                continue;
-            }
-            let bounds = Self::padded_path_batch_bounds(paths);
-            if !group_bounds.is_empty() && group_bounds.iter().any(|prev| prev.intersects(&bounds))
-            {
-                break;
-            }
-            group_bounds.push(bounds);
-            group_end = range.end;
-        }
-
-        start_path_index..group_end
-    }
-
-    #[cfg(not(feature = "fast"))]
-    fn draw_paths_from_intermediate(
-        &self,
-        paths: &[Path<ScaledPixels>],
-        instance_offset: &mut u64,
-        pass: &mut wgpu::RenderPass<'_>,
-    ) -> bool {
-        if paths.iter().all(|p| p.vertices.is_empty()) {
-            return true;
-        }
-        let first_path = &paths[0];
-        let mut sprites = self.path_sprites.borrow_mut();
-        sprites.clear();
-        if paths.last().map(|p| &p.order) == Some(&first_path.order) {
-            sprites.extend(paths.iter().map(|p| PathSprite {
-                bounds: p.clipped_bounds(),
-            }));
-        } else {
-            let mut bounds = first_path.clipped_bounds();
-            for path in paths.iter().skip(1) {
-                bounds = bounds.union(&path.clipped_bounds());
-            }
-            sprites.push(PathSprite { bounds });
-        }
-
-        let sprite_data = unsafe { Self::instance_bytes(sprites.as_slice()) };
-        let Some((offset, _)) = self.write_to_instance_buffer(instance_offset, sprite_data) else {
-            return false;
-        };
-        let sprite_count = sprites.len();
-        self.draw_instances_with_texture(
-            0..sprite_count,
-            InstanceBinding {
-                offset,
-                stride: std::mem::size_of::<PathSprite>() as u64,
-            },
-            &self
-                .path_targets
-                .as_ref()
-                .expect("path targets prepared before drawing")
-                .bind_group,
-            &self.pipelines.paths,
-            pass,
-        )
-    }
-
-    #[cfg(not(feature = "fast"))]
-    fn draw_paths_to_intermediate(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        paths: &[Path<ScaledPixels>],
-        instance_offset: &mut u64,
-    ) -> bool {
-        let mut vertices = self.path_vertices.borrow_mut();
-        vertices.clear();
-        for path in paths {
-            let bounds = path.clipped_bounds();
-            vertices.extend(path.vertices.iter().map(|v| PathRasterizationVertex {
-                xy_position: v.xy_position,
-                st_position: v.st_position,
-                color: path.color,
-                bounds,
-            }));
-        }
-
-        if vertices.is_empty() {
-            return true;
-        }
-
-        let vertex_data = unsafe { Self::instance_bytes(vertices.as_slice()) };
-        let Some((vertex_offset, vertex_size)) =
-            self.write_to_instance_buffer(instance_offset, vertex_data)
-        else {
-            return false;
-        };
-
-        let targets = self
-            .path_targets
-            .as_ref()
-            .expect("path targets prepared before drawing");
-        let (target_view, resolve_target) = targets.attachments();
-
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("path_rasterization_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target_view,
-                    resolve_target,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        // The multisample attachment is resolved here and cleared
-                        // before every reuse; retaining it writes unused full-screen data.
-                        store: if resolve_target.is_some() {
-                            wgpu::StoreOp::Discard
-                        } else {
-                            wgpu::StoreOp::Store
-                        },
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                ..Default::default()
-            });
-
-            pass.set_pipeline(&self.pipelines.path_rasterization);
-            pass.set_bind_group(0, &self.path_globals_bind_group, &[]);
-            pass.set_vertex_buffer(
-                0,
-                self.instance_buffer
-                    .slice(vertex_offset..vertex_offset + vertex_size.get()),
-            );
-            pass.draw(0..vertices.len() as u32, 0..1);
-        }
-
-        true
-    }
-
     fn grow_instance_buffer(&mut self) {
         let new_capacity = self.instance_buffer_capacity * 2;
         log::info!("increased instance buffer size to {}", new_capacity);
@@ -2108,42 +1955,17 @@ impl WgpuRenderer {
         });
         self.instance_buffer_capacity = new_capacity;
     }
-
-    #[cfg(not(feature = "fast"))]
-    fn write_to_instance_buffer(
-        &self,
-        instance_offset: &mut u64,
-        data: &[u8],
-    ) -> Option<(u64, NonZeroU64)> {
-        let offset = (*instance_offset).next_multiple_of(self.instance_buffer_alignment);
-        let size = (data.len() as u64).max(16);
-        if offset + size > self.instance_buffer_capacity {
-            return None;
-        }
-        if !data.is_empty() {
-            self.queue.write_buffer(&self.instance_buffer, offset, data);
-        }
-        *instance_offset = offset + size;
-        Some((offset, NonZeroU64::new(size).expect("size is at least 16")))
-    }
 }
 
 struct RenderingParameters {
-    path_sample_count: u32,
     gamma_ratios: [f32; 4],
     grayscale_enhanced_contrast: f32,
     subpixel_enhanced_contrast: f32,
 }
 
 impl RenderingParameters {
-    fn new(adapter: &wgpu::Adapter, surface_format: wgpu::TextureFormat) -> Self {
+    fn new() -> Self {
         use std::env;
-
-        let format_features = adapter.get_texture_format_features(surface_format);
-        let path_sample_count = [4, 2, 1]
-            .into_iter()
-            .find(|&n| format_features.flags.sample_count_supported(n))
-            .unwrap_or(1);
 
         let gamma = env::var("ZED_FONTS_GAMMA")
             .ok()
@@ -2165,7 +1987,6 @@ impl RenderingParameters {
             .max(0.0);
 
         Self {
-            path_sample_count,
             gamma_ratios,
             grayscale_enhanced_contrast,
             subpixel_enhanced_contrast,

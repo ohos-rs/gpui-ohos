@@ -1,6 +1,6 @@
 // Copyright 2022-2025 Zed Industries, Inc.; Copyright 2026 Longbridge.
 // SPDX-License-Identifier: Apache-2.0
-// Adapted from gpui-fast-wgpu 0.1.13 for the OHOS vertex-buffer renderer.
+// Adapted from gpui-fast-wgpu 0.1.23 for the OHOS vertex-buffer renderer.
 //! Bind groups kept from frame to frame instead of created for every batch.
 //!
 //! Upstream creates a texture bind group for every sprite batch and an

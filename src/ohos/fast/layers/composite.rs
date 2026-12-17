@@ -1,6 +1,6 @@
 // Copyright 2022-2025 Zed Industries, Inc.; Copyright 2026 Longbridge.
 // SPDX-License-Identifier: Apache-2.0
-// Adapted from gpui-fast-wgpu 0.1.13 for the OHOS vertex-buffer renderer.
+// Adapted from gpui-fast-wgpu 0.1.23 for the OHOS vertex-buffer renderer.
 //! Drawing scroll layer tiles where the scene composites them: polychrome
 //! sprites whose texture id lies in the range no atlas allocates stand for
 //! tiles, and are drawn with the polychrome sprite pipeline from the tiles'

@@ -24,6 +24,8 @@ impl ScrollPacket {
         let nonzero = match self.delta {
             ScrollDelta::Lines(delta) => delta.x != 0. || delta.y != 0.,
             ScrollDelta::Pixels(delta) => delta.x != px(0.) || delta.y != px(0.),
+            #[cfg(feature = "fast")]
+            ScrollDelta::Pages(delta) => delta.x != 0. || delta.y != 0.,
         };
         nonzero || matches!(phase, TouchPhase::Started | TouchPhase::Ended)
     }

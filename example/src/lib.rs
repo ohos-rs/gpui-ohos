@@ -1,6 +1,8 @@
 // Use the core selected by the platform, including its optional Fast feature.
 extern crate gpui_ohos as gpui;
 
+#[cfg(not(feature = "fast"))]
+use std::time::Duration;
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -8,7 +10,6 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
-    time::Duration,
 };
 
 use gpui_ohos::{
@@ -70,7 +71,9 @@ struct CaptureDemo {
     next_frame_callbacks: Arc<AtomicUsize>,
     child_windows: [ChildWindowState; CHILD_WINDOW_LABELS.len()],
     menu_actions: Arc<AtomicUsize>,
+    #[cfg(not(feature = "fast"))]
     frames: Arc<AtomicUsize>,
+    #[cfg(not(feature = "fast"))]
     stream: Option<Box<dyn gpui_ohos::ScreenCaptureStream>>,
 }
 
@@ -253,7 +256,7 @@ impl CaptureDemo {
         } else {
             None
         };
-        let result = cx.open_window(
+        let open = cx.open_window(
             WindowOptions {
                 display_id,
                 window_background: if index == 0 {
@@ -282,15 +285,24 @@ impl CaptureDemo {
                 })
             },
         );
-        match result {
-            Ok(handle) => {
-                state.id = Some(handle.window_id());
-                state.opens += 1;
-                state.status = format!("open (launch #{})", state.opens);
-            }
-            Err(error) => state.status = format!("error: {error}"),
-        }
+        state.status = "opening".into();
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = open.await;
+            let _ = this.update(cx, |this, cx| {
+                let state = &mut this.child_windows[index];
+                match result {
+                    Ok(handle) => {
+                        state.id = Some(handle.window_id());
+                        state.opens += 1;
+                        state.status = format!("open (launch #{})", state.opens);
+                    }
+                    Err(error) => state.status = format!("error: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -631,7 +643,8 @@ impl Render for CaptureDemo {
                     .bg(rgb(0x475569))
                     .child("Dismiss system notification")
                     .on_click(cx.listener(|_this, _event, _window, cx| {
-                        cx.dismiss_system_notification("gpui-demo-notification");
+                        cx.dismiss_system_notification("gpui-demo-notification")
+                            .detach();
                     })),
             )
             .child(
@@ -658,10 +671,19 @@ impl Render for CaptureDemo {
             )
             .child("Screen capture demo")
             .child(format!("Status: {}", self.status))
-            .child(format!(
-                "Video frames: {}",
-                self.frames.load(Ordering::Relaxed)
-            ))
+            .when_some(
+                {
+                    #[cfg(not(feature = "fast"))]
+                    {
+                        Some(self.frames.load(Ordering::Relaxed))
+                    }
+                    #[cfg(feature = "fast")]
+                    {
+                        None::<usize>
+                    }
+                },
+                |el, frames| el.child(format!("Video frames: {frames}")),
+            )
             .child(format!("Credential check: {}", self.credentials))
             .child(format!(
                 "Menu actions: {}",
@@ -718,87 +740,101 @@ impl Render for CaptureDemo {
                         .detach();
                     })),
             )
-            .child(
-                div()
-                    .id("toggle-capture")
-                    .p_4()
-                    .bg(rgb(0x2563eb))
-                    .child(if self.stream.is_some() {
-                        "Stop capture"
-                    } else {
-                        "Start capture"
-                    })
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        if this.stream.take().is_some() {
-                            this.status = "stopped".into();
-                            cx.notify();
-                            return;
-                        }
-
-                        let sources = cx.screen_capture_sources();
-                        let executor = cx.foreground_executor().clone();
-                        let timer = cx.background_executor().clone();
-                        this.frames = Arc::new(AtomicUsize::new(0));
-                        let frames = this.frames.clone();
-                        this.status = "requesting consent".into();
-                        cx.notify();
-
-                        cx.spawn(async move |this, cx| {
-                            let result: anyhow::Result<Box<dyn gpui_ohos::ScreenCaptureStream>> =
-                                async {
-                                    let source = sources
-                                        .await??
-                                        .into_iter()
-                                        .next()
-                                        .ok_or_else(|| anyhow::anyhow!("No capture display"))?;
-                                    let stream = source
-                                        .stream(
-                                            &executor,
-                                            Box::new(move |_frame| {
-                                                frames.fetch_add(1, Ordering::Relaxed);
-                                            }),
-                                        )
-                                        .await??;
-                                    Ok(stream)
-                                }
-                                .await;
-
-                            let started = this
-                                .update(cx, |this, cx| {
-                                    match result {
-                                        Ok(stream) => {
-                                            this.stream = Some(stream);
-                                            this.status = "capturing".into();
-                                        }
-                                        Err(error) => this.status = format!("error: {error}"),
-                                    }
-                                    cx.notify();
-                                    this.stream.is_some()
+            .when_some(
+                {
+                    #[cfg(not(feature = "fast"))]
+                    {
+                        Some(
+                            div()
+                                .id("toggle-capture")
+                                .p_4()
+                                .bg(rgb(0x2563eb))
+                                .child(if self.stream.is_some() {
+                                    "Stop capture"
+                                } else {
+                                    "Start capture"
                                 })
-                                .unwrap_or(false);
-                            if !started {
-                                return;
-                            }
+                                .on_click(cx.listener(|this, _event, _window, cx| {
+                                    if this.stream.take().is_some() {
+                                        this.status = "stopped".into();
+                                        cx.notify();
+                                        return;
+                                    }
 
-                            loop {
-                                timer.timer(Duration::from_millis(500)).await;
-                                if !this
-                                    .update(cx, |this, cx| {
-                                        if this.stream.is_some() {
-                                            cx.notify();
-                                            true
-                                        } else {
-                                            false
+                                    let sources = cx.screen_capture_sources();
+                                    let executor = cx.foreground_executor().clone();
+                                    let timer = cx.background_executor().clone();
+                                    this.frames = Arc::new(AtomicUsize::new(0));
+                                    let frames = this.frames.clone();
+                                    this.status = "requesting consent".into();
+                                    cx.notify();
+
+                                    cx.spawn(async move |this, cx| {
+                                        let result: anyhow::Result<
+                                            Box<dyn gpui_ohos::ScreenCaptureStream>,
+                                        > = async {
+                                            let source =
+                                                sources.await??.into_iter().next().ok_or_else(
+                                                    || anyhow::anyhow!("No capture display"),
+                                                )?;
+                                            let stream = source
+                                                .stream(
+                                                    &executor,
+                                                    Box::new(move |_frame| {
+                                                        frames.fetch_add(1, Ordering::Relaxed);
+                                                    }),
+                                                )
+                                                .await??;
+                                            Ok(stream)
+                                        }
+                                        .await;
+
+                                        let started = this
+                                            .update(cx, |this, cx| {
+                                                match result {
+                                                    Ok(stream) => {
+                                                        this.stream = Some(stream);
+                                                        this.status = "capturing".into();
+                                                    }
+                                                    Err(error) => {
+                                                        this.status = format!("error: {error}")
+                                                    }
+                                                }
+                                                cx.notify();
+                                                this.stream.is_some()
+                                            })
+                                            .unwrap_or(false);
+                                        if !started {
+                                            return;
+                                        }
+
+                                        loop {
+                                            timer.timer(Duration::from_millis(500)).await;
+                                            if !this
+                                                .update(cx, |this, cx| {
+                                                    if this.stream.is_some() {
+                                                        cx.notify();
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
+                                                })
+                                                .unwrap_or(false)
+                                            {
+                                                break;
+                                            }
                                         }
                                     })
-                                    .unwrap_or(false)
-                                {
-                                    break;
-                                }
-                            }
-                        })
-                        .detach();
-                    })),
+                                    .detach();
+                                })),
+                        )
+                    }
+                    #[cfg(feature = "fast")]
+                    {
+                        None::<gpui_ohos::Stateful<gpui_ohos::Div>>
+                    }
+                },
+                |el, button| el.child(button),
             )
     }
 }
@@ -899,7 +935,7 @@ fn openharmony_app(app: OpenHarmonyApp) {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 let ime = cx.new(ime_demo::ImeDemo::new);
                 let view = cx.new(|cx| {
                     cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
@@ -927,7 +963,9 @@ fn openharmony_app(app: OpenHarmonyApp) {
                         next_frame_callbacks: Arc::new(AtomicUsize::new(0)),
                         child_windows: std::array::from_fn(|_| ChildWindowState::new()),
                         menu_actions: menu_actions.clone(),
+                        #[cfg(not(feature = "fast"))]
                         frames: Arc::new(AtomicUsize::new(0)),
+                        #[cfg(not(feature = "fast"))]
                         stream: None,
                     }
                 });
@@ -935,7 +973,7 @@ fn openharmony_app(app: OpenHarmonyApp) {
                 view
             },
         )
-        .expect("failed to open GPUI window");
+        .detach_and_log_err(cx);
         cx.activate(true);
     });
 

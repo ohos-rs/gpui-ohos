@@ -1,13 +1,13 @@
 # Fast core and rendering
 
 The optional `fast` Cargo feature selects the unmodified crates.io
-`gpui-fast 0.1.16` release. The default build uses `gpui-pre 0.3.12`.
-The Fast release itself uses GPUI Pre support crates from snapshot 0.3.12.
+`gpui-fast 0.1.23` release. The default build uses `gpui 0.3.0`.
+Both selections align with GPUI Kit 1.0.0.
 No core patch, Git dependency, or environment-variable fallback is required.
 
 ```toml
 [dependencies]
-gpui-fast = { package = "gpui-fast", version = "=0.1.16", default-features = false }
+gpui-fast = { package = "gpui-fast", version = "=0.1.23", default-features = false }
 gpui-ohos = { version = "0.0.1-beta.3", features = ["fast"] }
 ```
 
@@ -15,9 +15,9 @@ This feature is included starting in `gpui-ohos 0.0.1-beta.1`.
 
 Every crate exchanging GPUI values must select the same core: the application,
 OHOS backend, GPUI Kit, router, and optional diagnostics. GPUI Kit exposes
-`gpui-fast`; router 0.7.0 requires a backend-selection patch. Enabling only the
-platform feature while the application remains on GPUI Pre yields incompatible
-types. An application can keep Pre as its default and select Fast with:
+`gpui-fast`; enabling only the platform feature while the application remains
+on `gpui` yields incompatible types. An application can keep `gpui` as its
+default and select Fast with:
 
 ```rust
 #[cfg(feature = "fast")]
@@ -33,10 +33,10 @@ The OHOS WGPU renderer understands Fast's two additional scene formats:
   while scrolling. The cache has a 64 MiB budget, evicts inactive tiles, and is
   reset with the renderer on resize or native-surface recreation.
 - Rounded overflow groups draw their children in order with analytic padding-
-  edge clip stacks. Nested groups, unequal radii, and paths use the same clip
-  coverage. Rasterized path batches keep separate scene ranges.
+  edge clip stacks. Nested groups, unequal radii, and analytic path tiles use
+  the same clip coverage without intermediate render passes.
 
-The implementation adapts the official `gpui-fast-wgpu 0.1.13` frame graph,
+The implementation adapts the official `gpui-fast-wgpu 0.1.23` frame graph,
 clip protocol, and tile cache to the OHOS vertex-buffer renderer. It retains
 OHOS native-surface handles, GLES adapter corrections, shared pipeline caches,
 existing sprite atlases, and registered image-alpha/sampling flags. This does

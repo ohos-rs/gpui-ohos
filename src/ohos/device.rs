@@ -81,6 +81,7 @@ pub(crate) fn distribution_os_api_version() -> u32 {
 
 /// Synchronously queries whether a `SystemCapability.*` identifier is supported
 /// by the current device (`canIUse` NDK symbol, API 8+).
+#[cfg_attr(feature = "fast", allow(dead_code))]
 pub(crate) fn can_i_use(syscap: &str) -> bool {
     if syscap.is_empty() || syscap.contains('\0') {
         return false;

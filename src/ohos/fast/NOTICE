@@ -1,6 +1,6 @@
-OHOS Fast scene rendering is adapted from gpui-fast-wgpu 0.1.13.
+OHOS Fast scene rendering is adapted from gpui-fast-wgpu 0.1.23.
 https://github.com/longbridge/gpui-fast
-https://crates.io/crates/gpui-fast-wgpu/0.1.13
+https://crates.io/crates/gpui-fast-wgpu/0.1.23
 
 Copyright 2022-2025 Zed Industries, Inc.
 Copyright 2026 Longbridge.
