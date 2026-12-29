@@ -10,7 +10,10 @@ extern crate gpui_fast as gpui;
 mod ohos;
 
 pub use gpui::*;
-pub use ohos::{current_platform, try_current_platform, PlatformOptions};
+pub use ohos::{
+    api_capabilities, current_platform, try_current_platform, ApiCapabilities, PlatformOptions,
+    MIN_API,
+};
 
 pub use ohos::{
     FontCatalog, FontDesignCoordinate, FontFaceData, PlatformServices, SyntheticFontStyle,

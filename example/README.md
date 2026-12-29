@@ -14,13 +14,23 @@ sh scripts/build-native.sh --release
 ```
 
 The script copies the native library and declarations into the HAP project.
-The example's default keyboard features and build-profile template require an
-API-26 SDK and runtime. The library keeps those features opt-in; disabling them
-does not establish that the rest of the example supports an older system.
+The example defaults to the `api-26` feature tier (requiring an API 26 SDK and
+runtime) and also exposes `api-20` and `api-23` (plus the `api-19`
+compatibility alias) to match `gpui-ohos`'s API tiers. The app logs
+`gpui_ohos::api_capabilities()` at startup and displays the compiled minimum
+and runtime API tier in the diagnostics card.
+
 Phone targets use the default configuration. For desktop or 2in1 targets:
 
 ```sh
 OHOS_DEVICE_TYPE=desktop sh scripts/build-native.sh --release
+```
+
+To build the example for a lower OpenHarmony API tier:
+
+```sh
+sh scripts/build-native.sh --release -- --locked --no-default-features --features api-20
+sh scripts/build-native.sh --release -- --locked --no-default-features --features api-23
 ```
 
 To build with NativeVSync instead of XComponent callbacks:
@@ -53,10 +63,13 @@ cp -n AppScope/app.template.json5 AppScope/app.json5
 cp -n build-profile.template.json5 build-profile.json5
 ```
 
-For an existing local profile, set both `targetSdkVersion` and
-`compatibleSdkVersion` to `"26.0.0"` for the default native build; copying with
-`-n` does not update an older profile. Do not package the API-26 native module
-with the interim `"6.0.0(20)"` compatibility declaration.
+For an existing local profile, update both `targetSdkVersion` and
+`compatibleSdkVersion` in `build-profile.json5` so `compatibleSdkVersion`
+matches the compiled native tier (`"6.0.0(20)"` for `api-20`, `"6.1.0(23)"` for
+`api-23`, or `"26.0.0"` for the default `api-26` build) and `targetSdkVersion`
+is at least `compatibleSdkVersion` (for example `"26.0.0"`; copying with `-n`
+does not update an older profile). Never package a higher-tier native module
+with a lower `compatibleSdkVersion` declaration.
 
 Configure signing for the bundle name in `AppScope/app.json5` through DevEco
 Studio, or set `signingConfigs` and the product's `signingConfig` in

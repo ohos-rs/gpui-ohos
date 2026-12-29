@@ -335,6 +335,7 @@ impl Render for CaptureDemo {
                     }))
             })
             .collect::<Vec<_>>();
+        let api = gpui_ohos::api_capabilities();
         let gpu_summary = window
             .gpu_specs()
             .map(|specs| {
@@ -381,6 +382,10 @@ impl Render for CaptureDemo {
                     .bg(rgb(if dark { 0x27272a } else { 0xf4f4f5 }))
                     .child(div().text_sm().child("Renderer: ohos-wgpu"))
                     .child(div().text_xs().child(format!("GPU: {gpu_summary}")))
+                    .child(div().text_xs().child(format!(
+                        "API tier: min={} runtime={} api23={} api26={}",
+                        api.minimum_api_level, api.api_level, api.api23, api.api26
+                    )))
                     .child(
                         div()
                             .flex()
@@ -842,6 +847,16 @@ impl Render for CaptureDemo {
 #[openharmony_ability_derive::ability]
 fn openharmony_app(app: OpenHarmonyApp) {
     ohos_hilog_binding::log::init_once(Config::default().with_max_level(LevelFilter::Info));
+    let api = gpui_ohos::api_capabilities();
+    log::info!(
+        "GPUI OHOS API capabilities: min={} runtime={} compiled_api23={} compiled_api26={} api23={} api26={}",
+        api.minimum_api_level,
+        api.api_level,
+        api.compiled_api23,
+        api.compiled_api26,
+        api.api23,
+        api.api26,
+    );
     app.register_plugin(PermissionBridgePlugin)
         .expect("failed to register permission plugin");
     let inner_app = app.clone();

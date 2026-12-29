@@ -9,7 +9,7 @@ license = "MIT OR Apache-2.0"
 publish = true
 
 [workspace.dependencies]
-accesskit_ohos = { package = "accesskit_ohos_pre", version = "0.0.2", features = ["api-15"] }
+accesskit_ohos = { package = "accesskit_ohos_pre", version = "0.0.2", default-features = false, features = ["api-20"] }
 accesskit-adapter = { package = "accesskit", version = "0.24.0", features = ["serde"] }
 accesskit-fast = { package = "accesskit", version = "0.25.2", features = ["serde"] }
 anyhow = "1"
@@ -28,17 +28,17 @@ gpui-fast = { package = "gpui-fast", version = "=0.1.23", default-features = fal
 itertools = "0.14.0"
 image = { version = "0.25.1", default-features = false }
 log = "0.4"
-ohos-accessibility-binding = "0.2.1"
-ohos-asset-binding = "0.1.7"
-ohos-device-binding = "0.1.0"
-ohos-fileuri-binding = "0.2.5"
-ohos-fileshare-binding = "0.3.0"
-ohos-init-binding = "0.1.4"
-ohos-resource-manager-binding = "0.3.7"
+ohos-accessibility-binding = { version = "0.2.1", default-features = false, features = ["api-20"] }
+ohos-asset-binding = { version = "0.1.7", features = ["api-20"] }
+ohos-device-binding = { version = "0.1.0", features = ["api-20"] }
+ohos-fileuri-binding = { version = "0.2.5", features = ["api-20"] }
+ohos-fileshare-binding = { version = "0.3.0", features = ["api-20"] }
+ohos-init-binding = { version = "0.1.4", features = ["api-20"] }
+ohos-resource-manager-binding = { version = "0.3.7", features = ["api-20"] }
 ohos-vsync-binding = { version = "0.3.2", default-features = false, features = ["api-20"] }
 napi-ohos = "=1.2.0"
 napi-derive-ohos = "=1.2.0"
-openharmony-ability = { version = "1.0.0-beta.8", features = ["api-14", "keyboard", "mouse", "drag"] }
+openharmony-ability = { version = "1.0.0-beta.8", features = ["api-20", "keyboard", "mouse", "drag"] }
 openharmony-ability-plugin-audio = "1.0.0-beta.7"
 openharmony-ability-plugin-menu = "1.0.0-beta.8"
 openharmony-ability-plugin-notification = "1.0.0-beta.10"
@@ -48,7 +48,7 @@ openharmony-ability-plugin-app-control = "1.0.0-beta.8"
 openharmony-ability-plugin-clipboard = { version = "1.0.0-beta.8", features = ["api-18"] }
 openharmony-ability-plugin-files = "1.0.0-beta.9"
 openharmony-ability-plugin-url = "1.0.0-beta.8"
-openharmony-ability-plugin-window = "1.0.0-beta.10"
+openharmony-ability-plugin-window = { version = "1.0.0-beta.10", features = ["api-20"] }
 parking_lot = "0.12.1"
 profiling = "1"
 serde = { version = "1", features = ["derive"] }
@@ -79,8 +79,21 @@ native-vsync = ["dep:ohos-vsync-binding"]
 audio = ["dep:openharmony-ability-plugin-audio"]
 grid = ["dep:harfrust"]
 native-input = []
-api-19 = ["openharmony-ability/api-19"]
-api-26 = ["api-19", "openharmony-ability/api-26"]
+api-20 = []
+api-19 = ["api-20"]
+api-23 = [
+    "api-20",
+    "accesskit_ohos/api-23",
+    "ohos-accessibility-binding/api-23",
+    "openharmony-ability/api-22",
+    "openharmony-ability-plugin-window/api-22",
+]
+api-26 = [
+    "api-23",
+    "accesskit_ohos/api-24",
+    "ohos-accessibility-binding/api-24",
+    "openharmony-ability/api-26",
+]
 
 [lib]
 name = "gpui_ohos"

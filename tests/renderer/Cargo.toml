@@ -10,6 +10,9 @@ publish = false
 [features]
 default = ["fast"]
 fast = []
+api-20 = []
+api-23 = ["api-20"]
+api-26 = ["api-23"]
 
 [dependencies]
 anyhow = "1"
@@ -22,6 +25,7 @@ parking_lot = "0.12"
 profiling = "1"
 raw-window-handle = "0.6"
 rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
 smol = "2"
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "angle", "gles", "metal", "vulkan", "vulkan-portability", "wgsl"] }
 

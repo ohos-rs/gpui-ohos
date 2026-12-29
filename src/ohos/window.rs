@@ -45,8 +45,8 @@ use super::wgpu_renderer::{WgpuRenderer, WgpuSurfaceConfig};
 use super::{mouse_buttons::MouseButtons, scroll_packet::ScrollPacket};
 use crate::{
     accesskit, point, px, size, A11yCallbacks, AnyWindowHandle, Bounds, Capslock, Corners,
-    CursorStyle, DevicePixels, Edges, ForegroundExecutor, FrameRequestSource, GestureTuning,
-    GpuSpecs, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent,
+    DevicePixels, Edges, ForegroundExecutor, FrameRequestSource, GestureTuning, GpuSpecs,
+    KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent,
     MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
     RequestFrameOptions, ResizeEdge, Scene, ScrollDelta, ScrollEvent, ScrollSource, Size, Task,
@@ -88,7 +88,7 @@ pub(crate) struct OhosWindowContext {
     pub(crate) clipboard: super::clipboard::OhosClipboard,
     pub(crate) file_access: Arc<super::file_access::FileAccess>,
     pub(crate) cursor_visibility: Rc<RefCell<super::cursor_visibility::CursorVisibility>>,
-    pub(crate) cursor_style: Rc<Cell<Option<(i64, CursorStyle)>>>,
+    pub(crate) cursor_style: Rc<Cell<super::platform::CursorStyleCache>>,
     pub(crate) appearance_override: Rc<Cell<Option<WindowAppearance>>>,
     pub(crate) window_id: i64,
     pub(crate) fallback_atlas: Option<Arc<WgpuAtlas>>,
@@ -110,6 +110,10 @@ pub(crate) struct OhosWindow {
     appearance: Cell<WindowAppearance>,
     appearance_override: Rc<Cell<Option<WindowAppearance>>>,
     window_id: i64,
+    #[cfg(feature = "api-23")]
+    real_window_id: Rc<Cell<Option<i32>>>,
+    #[cfg(feature = "api-23")]
+    real_window_id_generation: Rc<Cell<u64>>,
     title: Rc<RefCell<String>>,
     title_generation: Rc<Cell<u64>>,
     restore_state: Rc<RefCell<Option<super::window_state::NativeWindowState>>>,
@@ -158,7 +162,7 @@ pub(crate) struct OhosWindow {
     foreground_executor: ForegroundExecutor,
     background_executor: crate::BackgroundExecutor,
     cursor_visibility: Rc<RefCell<super::cursor_visibility::CursorVisibility>>,
-    cursor_style: Rc<Cell<Option<(i64, CursorStyle)>>>,
+    cursor_style: Rc<Cell<super::platform::CursorStyleCache>>,
     keyboard_visible: Rc<Cell<bool>>,
     ime_action: Cell<TextInputAction>,
     ime_retry_generation: Cell<u64>,
@@ -202,6 +206,7 @@ impl Drop for OhosWindowHandle {
 
 impl Drop for OhosWindow {
     fn drop(&mut self) {
+        self.clear_real_window_id();
         self.frames.set_active(false, self.surface_available.get());
         self.native_drag.borrow_mut().take();
         self.background_generation
@@ -523,6 +528,9 @@ impl OhosWindow {
             .as_ref()
             .map(|app| app.window_rect_for(self.window_id))
             .filter(|rect| rect.width > 0 && rect.height > 0);
+        self.clear_real_window_id();
+        main.clear_real_window_id();
+        super::platform::CursorStyleCache::invalidate(&self.cursor_style);
         self.frames.set_active(false, self.surface_available.get());
         self.a11y_adapter.borrow_mut().take();
         self.close_subscription.borrow_mut().take();
@@ -530,6 +538,8 @@ impl OhosWindow {
         self.invalidate_pending_edit();
         self.title_generation
             .set(self.title_generation.get().wrapping_add(1));
+        main.title_generation
+            .set(main.title_generation.get().wrapping_add(1));
         self.background_generation
             .set(self.background_generation.get().wrapping_add(1));
         self.background_pending.set(false);
@@ -766,6 +776,10 @@ impl OhosWindow {
             appearance: Cell::new(appearance),
             appearance_override,
             window_id,
+            #[cfg(feature = "api-23")]
+            real_window_id: Rc::new(Cell::new(None)),
+            #[cfg(feature = "api-23")]
+            real_window_id_generation: Rc::new(Cell::new(0)),
             title: Rc::new(RefCell::new(
                 params
                     .titlebar
@@ -880,6 +894,21 @@ impl OhosWindow {
     pub(crate) fn window_id(&self) -> i64 {
         self.window_id
     }
+
+    #[cfg(feature = "api-23")]
+    pub(crate) fn real_window_id(&self) -> Option<i32> {
+        self.real_window_id.get()
+    }
+
+    #[cfg(feature = "api-23")]
+    fn clear_real_window_id(&self) {
+        self.real_window_id.set(None);
+        self.real_window_id_generation
+            .set(self.real_window_id_generation.get().wrapping_add(1));
+    }
+
+    #[cfg(not(feature = "api-23"))]
+    fn clear_real_window_id(&self) {}
 
     pub(crate) fn set_appearance(&self, appearance: WindowAppearance) {
         if self.appearance.replace(appearance) != appearance {
@@ -1479,7 +1508,7 @@ impl OhosWindow {
             return;
         };
         #[cfg(feature = "api-26")]
-        if super::device::sdk_api_version() >= 26 {
+        if super::features::ApiCapabilities::current().api26 {
             if let Err(error) = app.with_ime_for(self.window_id, |ime| {
                 ime.set_consume_key_events(true);
             }) {
@@ -1996,7 +2025,7 @@ impl OhosWindow {
             return;
         }
         if hovered {
-            self.cursor_style.set(None);
+            super::platform::CursorStyleCache::invalidate(&self.cursor_style);
         } else {
             self.dispatch_input(PlatformInput::MouseExited(MouseExitEvent {
                 position: self.mouse_position(),
@@ -2267,7 +2296,23 @@ impl OhosWindow {
             return;
         };
         let window_id = self.window_id;
+        let window_index = self.window_index.clone();
+        let released = self.released.clone();
+        #[cfg(feature = "api-23")]
+        let real_window_id_refresh = if super::features::ApiCapabilities::current().api23 {
+            let generation = self.real_window_id_generation.get().wrapping_add(1);
+            self.real_window_id_generation.set(generation);
+            Some((
+                self.real_window_id.clone(),
+                self.real_window_id_generation.clone(),
+                generation,
+            ))
+        } else {
+            None
+        };
         let title = self.title.borrow().clone();
+        let title_generation = self.title_generation.clone();
+        let expected_title_generation = title_generation.get();
         let min_size = self.min_size.map(|size| {
             (
                 (size.width.as_f32() * self.scale_factor()).ceil().max(1.0) as i64,
@@ -2279,11 +2324,56 @@ impl OhosWindow {
         let movable = self.is_movable;
         self.foreground_executor
             .spawn(async move {
-                if let Err(error) = client.set_window_title(window_id, title).await {
-                    warn!("Failed to apply OHOS initial title: {error}");
+                let is_window_live = || {
+                    !released.get()
+                        && window_index
+                            .upgrade()
+                            .and_then(|index| {
+                                index.borrow().get(&window_id).and_then(Weak::upgrade)
+                            })
+                            .is_some_and(|window| {
+                                let window = window.borrow();
+                                !window.closed.get()
+                                    && !window.released.get()
+                                    && window.surface_available.get()
+                                    && Rc::ptr_eq(&window.released, &released)
+                            })
+                };
+                #[cfg(feature = "api-23")]
+                if let Some((real_window_id, real_window_id_generation, expected_generation)) =
+                    real_window_id_refresh
+                {
+                    match client.get_real_window_id(window_id).await {
+                        Ok(id) => {
+                            if real_window_id_generation.get() == expected_generation
+                                && is_window_live()
+                            {
+                                real_window_id.set(i32::try_from(id).ok().filter(|&id| id > 0));
+                            }
+                        }
+                        Err(error) => {
+                            debug!(
+                                "Failed to resolve OHOS real window id for window {window_id}: {error}"
+                            );
+                        }
+                    }
+                }
+                if !is_window_live() {
+                    return;
+                }
+                if title_generation.get() == expected_title_generation {
+                    if let Err(error) = client.set_window_title(window_id, title).await {
+                        warn!("Failed to apply OHOS initial title: {error}");
+                    }
+                }
+                if !is_window_live() {
+                    return;
                 }
                 if let Err(error) = client.set_window_decoration_flags(window_id, flags).await {
                     warn!("Failed to apply OHOS window controls: {error}");
+                }
+                if !is_window_live() {
+                    return;
                 }
                 if let Some((width, height)) = min_size {
                     if let Err(error) = client
@@ -2292,6 +2382,9 @@ impl OhosWindow {
                     {
                         warn!("Failed to apply OHOS window minimum size: {error}");
                     }
+                }
+                if !is_window_live() {
+                    return;
                 }
                 // Older SDKs have no draggable switch; custom GPUI dragging still checks this flag.
                 if !movable {
@@ -2689,7 +2782,7 @@ impl OhosWindow {
             }
             Event::SurfaceCreate => {
                 self.surface_available.set(true);
-                self.cursor_style.set(None);
+                super::platform::CursorStyleCache::invalidate(&self.cursor_style);
                 self.sync_frame_delivery();
                 debug!("OhosWindow: SurfaceCreate event received - initializing renderer");
                 self.focus_native_surface();
@@ -2726,6 +2819,7 @@ impl OhosWindow {
                 }
             }
             Event::SurfaceDestroy => {
+                self.clear_real_window_id();
                 self.cancel_activation();
                 self.cancel_keyboard_retry();
                 self.cancel_touch_input();
@@ -2929,6 +3023,7 @@ impl OhosWindow {
                 self.refresh_display();
             }
             Event::WindowDestroy { window_id } if *window_id == self.window_id => {
+                self.clear_real_window_id();
                 self.cancel_keyboard_retry();
                 if self.closed.replace(true) {
                     return;
