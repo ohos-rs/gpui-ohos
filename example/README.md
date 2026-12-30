@@ -56,13 +56,16 @@ path, which can suppress IME confirmations on some devices.
 
 ## Contextual menu shortcut check
 
-The existing Demo menu's Count action displays **Ctrl-Shift-M**. Clicking it
-increments the visible menu-action count and logs `GPUI menu action count`.
-Focus the IME input and type that chord: its `ImeDemo` key context should instead
-increment `focused Ctrl-Shift-M` and log `GPUI focused menu chord count`, without
-incrementing the menu count. Repeat a press/release to check exactly one increment
-per press. This is a manual acceptance target, not a claim that hardware,
-composition or terminal shortcut behavior has been verified.
+The main window registers **Ctrl-Shift-M** before IME dispatch. GPUI resolves
+the binding against the focused view. The native menu label stays display-only
+and clicks dispatch the menu action directly.
+
+1. Before focusing the input, press and release the chord. Expect
+   `GPUI menu action count: 1`.
+2. Focus the IME input and press and release the chord twice. Expect
+   `GPUI focused menu chord count` to reach two while the menu count stays at one.
+3. Open **Demo** and click **Count menu action**. Expect the menu count to
+   reach two and the focused count to stay at two.
 
 ## Build the HAP
 

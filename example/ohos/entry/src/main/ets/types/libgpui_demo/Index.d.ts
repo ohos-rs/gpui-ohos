@@ -1006,3 +1006,5 @@ export declare function onBridgeSyncEvent(pluginId: string, event: string, reque
 export declare function render(slot: NodeContent, renderOwner: string, nativeWindowId?: number | undefined | null): void
 
 export declare function renderWindow(slot: NodeContent, renderOwner: string, windowId: number, nativeWindowId?: number | undefined | null): void
+
+export declare function setCountShortcutPressed(pressed: boolean): boolean
