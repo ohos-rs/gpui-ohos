@@ -2371,8 +2371,12 @@ impl OhosWindow {
                 if !is_window_live() {
                     return;
                 }
-                if let Err(error) = client.set_window_decoration_flags(window_id, flags).await {
-                    warn!("Failed to apply OHOS window controls: {error}");
+                // Ability owns the main window decorations. Only subwindows
+                // provide the ArkUI storage used by setDecorationFlagsForWindow.
+                if window_id != 0 {
+                    if let Err(error) = client.set_window_decoration_flags(window_id, flags).await {
+                        warn!("Failed to apply OHOS window controls: {error}");
+                    }
                 }
                 if !is_window_live() {
                     return;

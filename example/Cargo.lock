@@ -3134,9 +3134,9 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openharmony-ability"
-version = "1.0.0-beta.8"
+version = "1.0.0-beta.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4a5e9d69ebd8ade5a901e7860862043ce6256d6ff28edd4024889402c4b2416"
+checksum = "6684afdc7f6619ea9b1c8e11c567c1a75ad594a4a086cde834bc93b7f95eabdd"
 dependencies = [
  "futures-channel",
  "log",
@@ -3204,9 +3204,9 @@ dependencies = [
 
 [[package]]
 name = "openharmony-ability-plugin-menu"
-version = "1.0.0-beta.8"
+version = "1.0.0-beta.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "332b5ee56a691e849ea99868ecaada9b0382b398aeb4d6ea7e399286aebf260e"
+checksum = "696b7aca417a08c20abdae3591a2fd87670d6bcf328c71e17b30297ba51ef77e"
 dependencies = [
  "crossbeam-channel",
  "napi-derive-ohos",

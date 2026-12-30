@@ -2494,10 +2494,14 @@ impl Platform for OhosPlatform {
                     native_module_name: Some(app.module_name().ok_or_else(|| {
                         anyhow::anyhow!("OHOS native module name is unavailable")
                     })?),
-                    width: (bounds.size.width.as_f32() * scale).max(1.0) as i32,
-                    height: (bounds.size.height.as_f32() * scale).max(1.0) as i32,
-                    x: (bounds.origin.x.as_f32() * scale) as i32,
-                    y: (bounds.origin.y.as_f32() * scale) as i32,
+                    size: Some(openharmony_ability::Size {
+                        width: (bounds.size.width.as_f32() * scale).max(1.0) as i32,
+                        height: (bounds.size.height.as_f32() * scale).max(1.0) as i32,
+                    }),
+                    position: Some(openharmony_ability::WindowPosition {
+                        x: (bounds.origin.x.as_f32() * scale) as i32,
+                        y: (bounds.origin.y.as_f32() * scale) as i32,
+                    }),
                     display_id,
                     independent: matches!(options.kind, gpui::WindowKind::Normal),
                     show: options.show,

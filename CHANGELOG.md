@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- Align the Rust and ArkTS Ability menu packages with the beta.9 bridge contract so native menu items appear in the example. Keep explicit child window geometry and leave main window decorations to the system.
 - Remove the misplaced `#[cfg(feature = "api-26")]` gate on `query_native_available_area` in `src/ohos/display.rs` so `PlatformDisplay::visible_bounds()` populates synchronously from `OH_NativeDisplayManager_CreateAvailableArea` (`@since 20`) on the API 20 baseline.
 
 ## 0.0.1-beta.3
