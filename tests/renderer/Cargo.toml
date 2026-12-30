@@ -12,6 +12,7 @@ default = ["fast"]
 fast = []
 api-20 = []
 api-23 = ["api-20"]
+ime-consume-key-events = ["api-26"]
 api-26 = ["api-23"]
 
 [dependencies]

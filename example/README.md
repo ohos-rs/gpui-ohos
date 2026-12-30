@@ -42,6 +42,18 @@ sh scripts/build-native.sh --release -- --locked --features native-vsync
 The app displays the frame source selected at build time. See
 [NativeVSync delivery](../README.md#optional-nativevsync-delivery) for details.
 
+## IME confirmation check
+
+Focus the IME field, type `ab`, and press Enter. Expect one Search confirmation
+and unchanged text. Use **Cycle IME confirm key** and press Enter once per
+action. Send, Next, Previous, Done, Go, Enter, Unspecified, and Search should
+bring the total to nine, with one `GPUI IME confirm` log per press. The demo
+handles Enter itself, including in multiline mode.
+
+Run this check with the standard tier features. The optional
+`ime-consume-key-events` feature selects the API 26 editor-side hardware key
+path, which can suppress IME confirmations on some devices.
+
 ## Contextual menu shortcut check
 
 The existing Demo menu's Count action displays **Ctrl-Shift-M**. Clicking it

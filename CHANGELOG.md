@@ -11,7 +11,7 @@
 ### Changed
 
 - Align default OHOS native binding and plugin dependencies (`accesskit_ohos`, `ohos-*-binding`, `openharmony-ability`, `openharmony-ability-plugin-window`) to an API 20 baseline (`MIN_API = 20`) while keeping API 24 accessibility `componentIdentifier` strictly inside `api-26` (never `api-23`).
-- Gate API 26 IME hardware-key consumption on `ApiCapabilities::current().api26`.
+- Require the optional `ime-consume-key-events` feature and runtime API 26 for editor-side hardware key consumption. The default lets the IME deliver Enter actions.
 
 ### Fixed
 

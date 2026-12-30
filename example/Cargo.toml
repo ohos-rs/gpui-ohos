@@ -30,6 +30,7 @@ native-input = ["gpui-ohos/native-input"]
 api-20 = ["gpui-ohos/api-20"]
 api-19 = ["gpui-ohos/api-19"]
 api-23 = ["gpui-ohos/api-23"]
+ime-consume-key-events = ["gpui-ohos/ime-consume-key-events", "api-26"]
 api-26 = ["gpui-ohos/api-26"]
 
 [build-dependencies]

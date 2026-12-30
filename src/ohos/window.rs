@@ -1507,8 +1507,10 @@ impl OhosWindow {
         let Some(app) = self.app.borrow().clone() else {
             return;
         };
+        // An editor claiming hardware keys can lose both Enter and the IME
+        // confirm callback. Keep IME delivery unless the host opts in.
         #[cfg(feature = "api-26")]
-        if super::features::ApiCapabilities::current().api26 {
+        if super::features::ApiCapabilities::current().consume_ime_key_events() {
             if let Err(error) = app.with_ime_for(self.window_id, |ime| {
                 ime.set_consume_key_events(true);
             }) {

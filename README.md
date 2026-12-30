@@ -56,7 +56,8 @@ Both Vulkan and OpenGL ES backends are compiled into `wgpu` by default; `wgpu` s
 | `api-20` | Explicit alias for the default API 20 (`HarmonyOS 6.0.0(20)`) baseline (`MIN_API = 20`), including API 19 keyboard lock snapshots, API 20 multi-display geometry, synchronous usable display area, and global pointer location. |
 | `api-19` | Backwards-compatible alias for `api-20`. |
 | `api-23` | Implies `api-20` (`MIN_API = 23`, `HarmonyOS 6.1.0(23)`). Enables native API 22/23 bindings including synchronous pointer style (`OH_Input_SetPointerStyle`) and visibility (`OH_Input_SetPointerVisible`) fast paths, ArkUI axis availability, and API 23 accessibility bindings. |
-| `api-26` | Implies `api-23` (`MIN_API = 26`, `HarmonyOS 26.0.0`). Enables native IME hardware-key consumption (`OH_TextConfig_SetConsumeKeyEvents`) before attachment and API 24 accessibility `componentIdentifier` export. |
+| `api-26` | Implies `api-23` (`MIN_API = 26`, `HarmonyOS 26.0.0`). Enables API 24 accessibility `componentIdentifier` export and configures IME key delivery before attachment. |
+| `ime-consume-key-events` | Implies `api-26`. Advertises editor-side handling of hardware keys to the IME (`OH_TextConfig_SetConsumeKeyEvents`). Leave this off for normal text input. Some IMEs suppress both the hardware Enter event and the confirm callback when enabled. |
 
 ### OpenHarmony API tiers and runtime capabilities
 

@@ -88,6 +88,7 @@ api-23 = [
     "openharmony-ability/api-22",
     "openharmony-ability-plugin-window/api-22",
 ]
+ime-consume-key-events = ["api-26"]
 api-26 = [
     "api-23",
     "accesskit_ohos/api-24",

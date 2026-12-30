@@ -21,6 +21,17 @@ mod wgpu_renderer;
 mod features_tier_tests {
     use super::features::{api_capabilities, ApiCapabilities, MIN_API};
 
+    #[cfg(feature = "api-26")]
+    #[test]
+    fn ime_confirms_remain_enabled_unless_the_editor_opts_in_on_api_26() {
+        for api in [20, 23, 25, 26, 27] {
+            assert_eq!(
+                ApiCapabilities::for_api(api).consume_ime_key_events(),
+                cfg!(feature = "ime-consume-key-events") && api >= 26
+            );
+        }
+    }
+
     #[test]
     fn compiled_feature_tier_matches_min_api_and_capabilities() {
         let (expected_min, expected_compiled23, expected_compiled26) = if cfg!(feature = "api-26") {

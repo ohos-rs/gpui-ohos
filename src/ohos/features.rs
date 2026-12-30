@@ -49,6 +49,11 @@ impl ApiCapabilities {
         }
     }
 
+    #[cfg(feature = "api-26")]
+    pub(crate) const fn consume_ime_key_events(self) -> bool {
+        self.api26 && cfg!(feature = "ime-consume-key-events")
+    }
+
     /// Queries the current device's OpenHarmony SDK API level and computes effective capabilities.
     pub fn current() -> Self {
         #[cfg(target_env = "ohos")]
