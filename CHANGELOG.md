@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Added
+
+- Add cumulative OpenHarmony API tier Cargo features (`api-20`, `api-23`, `api-26`, keeping `api-19 = ["api-20"]` as a compatibility alias) aligned with HarmonyOS `compatibleSdkVersion` values `"6.0.0(20)"`, `"6.1.0(23)"`, and `"26.0.0"`.
+- Export `MIN_API`, `ApiCapabilities`, and `api_capabilities()` at the crate root, expose `"api"` in `OhosPlatform::debug_state()`, and log/display effective API capabilities in the example app.
+- Add API 23 runtime fast paths: cache each window's real OHOS window ID on `OhosWindow` with surface-lifecycle invalidation, apply cursor styles synchronously via `openharmony_ability::set_pointer_style` with a race-free serialized ArkTS fallback, and apply cursor visibility synchronously via `openharmony_ability::set_pointer_visible` with ArkTS fallback.
+
+### Changed
+
+- Align default OHOS native binding and plugin dependencies (`accesskit_ohos`, `ohos-*-binding`, `openharmony-ability`, `openharmony-ability-plugin-window`) to an API 20 baseline (`MIN_API = 20`) while keeping API 24 accessibility `componentIdentifier` strictly inside `api-26` (never `api-23`).
+- Require the optional `ime-consume-key-events` feature and runtime API 26 for editor-side hardware key consumption. The default lets the IME deliver Enter actions.
+
+### Fixed
+
+- Route the example's Ctrl-Shift-M chord through the focused GPUI keymap before the IME can take it. Ignore repeated delivery of that press until release or focus loss.
+- Align the Rust and ArkTS Ability menu packages with the beta.9 bridge contract so native menu items appear in the example. Keep explicit child window geometry and leave main window decorations to the system.
+- Remove the misplaced `#[cfg(feature = "api-26")]` gate on `query_native_available_area` in `src/ohos/display.rs` so `PlatformDisplay::visible_bounds()` populates synchronously from `OH_NativeDisplayManager_CreateAvailableArea` (`@since 20`) on the API 20 baseline.
+
 ## 0.0.1-beta.3
 
 ### Fixed

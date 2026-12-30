@@ -10,6 +10,7 @@ mod dispatcher;
 mod display;
 #[cfg(feature = "fast")]
 mod dynamic_textures;
+mod features;
 mod file_access;
 mod frame_delivery;
 mod frame_demand;
@@ -47,6 +48,7 @@ mod workers;
 
 use openharmony_ability::OpenHarmonyApp;
 
+pub use features::{api_capabilities, ApiCapabilities, MIN_API};
 pub use platform_options::PlatformOptions;
 
 pub fn try_current_platform(

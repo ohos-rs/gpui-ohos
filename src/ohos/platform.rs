@@ -86,6 +86,49 @@ type NotificationResponseCallback = Rc<RefCell<Option<Box<dyn FnMut(SystemNotifi
 type QuitCallback = Rc<RefCell<Option<Box<dyn FnMut() -> bool>>>>;
 type MenuValidationCallback = Box<dyn FnMut(&dyn Action) -> bool>;
 type MenuActionCallback = Box<dyn FnMut(&dyn Action)>;
+type WindowIndex = Rc<RefCell<FxHashMap<i64, Weak<RefCell<OhosWindow>>>>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct QueuedCursorStyle {
+    epoch: u64,
+    request: (i64, CursorStyle),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CursorStyleCache {
+    pub(crate) applied: Option<(i64, CursorStyle)>,
+    pub(crate) epoch: u64,
+}
+
+impl CursorStyleCache {
+    pub(crate) fn invalidate(cell: &Cell<Self>) {
+        let current = cell.get();
+        cell.set(Self {
+            applied: None,
+            epoch: current.epoch.wrapping_add(1),
+        });
+    }
+
+    fn finish_ok(cell: &Cell<Self>, apply_epoch: u64, request: (i64, CursorStyle)) {
+        let current = cell.get();
+        if current.epoch == apply_epoch {
+            cell.set(Self {
+                applied: Some(request),
+                epoch: apply_epoch,
+            });
+        }
+    }
+
+    fn finish_err(cell: &Cell<Self>, apply_epoch: u64) {
+        let current = cell.get();
+        if current.epoch == apply_epoch {
+            cell.set(Self {
+                applied: None,
+                epoch: current.epoch,
+            });
+        }
+    }
+}
 
 pub(crate) struct OhosPlatform {
     app: Rc<RefCell<Option<OpenHarmonyApp>>>,
@@ -102,7 +145,7 @@ pub(crate) struct OhosPlatform {
     gpu_instance: Arc<OnceLock<Result<wgpu::Instance, String>>>,
     gpu_context: Arc<OnceLock<Result<Arc<WgpuContext>, String>>>,
     windows: Rc<RefCell<Vec<Weak<RefCell<OhosWindow>>>>>,
-    window_index: Rc<RefCell<FxHashMap<i64, Weak<RefCell<OhosWindow>>>>>,
+    window_index: WindowIndex,
     pending_window_inputs: Rc<RefCell<FxHashMap<i64, VecDeque<openharmony_ability::InputEvent>>>>,
     pending_window_status: Rc<RefCell<FxHashMap<i64, i32>>>,
     frame_callback_active: Rc<Cell<bool>>,
@@ -138,7 +181,9 @@ pub(crate) struct OhosPlatform {
     appearance_override: Rc<Cell<Option<WindowAppearance>>>,
     clipboard: super::clipboard::OhosClipboard,
     cursor_visibility: Rc<RefCell<CursorVisibility>>,
-    cursor_style: Rc<Cell<Option<(i64, CursorStyle)>>>,
+    cursor_style: Rc<Cell<CursorStyleCache>>,
+    desired_cursor_style: Rc<Cell<Option<QueuedCursorStyle>>>,
+    cursor_style_in_flight: Rc<Cell<bool>>,
     cursor_window_id: Rc<Cell<i64>>,
     idle_sleep: Arc<Mutex<IdleSleepState>>,
     native_menus: bool,
@@ -412,6 +457,40 @@ fn ohos_cursor_style(style: CursorStyle) -> i32 {
     }
 }
 
+#[cfg(feature = "api-23")]
+fn try_set_pointer_style_sync(
+    window_index: &WindowIndex,
+    window_id: i64,
+    style: CursorStyle,
+) -> bool {
+    if !super::features::ApiCapabilities::current().api23 {
+        return false;
+    }
+    let real_id = window_index
+        .borrow()
+        .get(&window_id)
+        .and_then(Weak::upgrade)
+        .and_then(|window| {
+            window
+                .try_borrow()
+                .ok()
+                .and_then(|window| window.real_window_id())
+        });
+    let Some(real_id) = real_id else {
+        return false;
+    };
+    openharmony_ability::set_pointer_style(real_id, ohos_cursor_style(style)).is_ok()
+}
+
+#[cfg(not(feature = "api-23"))]
+fn try_set_pointer_style_sync(
+    _window_index: &WindowIndex,
+    _window_id: i64,
+    _style: CursorStyle,
+) -> bool {
+    false
+}
+
 fn credential_alias(url: &str) -> String {
     format!("gpui-ohos:{:x}", Sha256::digest(url.as_bytes()))
 }
@@ -570,7 +649,9 @@ impl OhosPlatform {
             appearance_override: Rc::new(Cell::new(None)),
             clipboard,
             cursor_visibility: Rc::new(RefCell::new(CursorVisibility::default())),
-            cursor_style: Rc::new(Cell::new(None)),
+            cursor_style: Rc::new(Cell::new(CursorStyleCache::default())),
+            desired_cursor_style: Rc::new(Cell::new(None)),
+            cursor_style_in_flight: Rc::new(Cell::new(false)),
             cursor_window_id: Rc::new(Cell::new(0)),
             idle_sleep: Arc::new(Mutex::new(IdleSleepState::default())),
             native_menus: options.native_menus,
@@ -1855,6 +1936,13 @@ pub(super) fn set_cursor_visibility(
     let Some(mut visible) = state.borrow_mut().request(visible) else {
         return;
     };
+    #[cfg(feature = "api-23")]
+    if super::features::ApiCapabilities::current().api23
+        && openharmony_ability::set_pointer_visible(visible).is_ok()
+    {
+        let _ = state.borrow_mut().complete(visible, true);
+        return;
+    }
     let state = state.clone();
     executor
         .spawn(async move {
@@ -2064,6 +2152,8 @@ impl Clone for OhosPlatform {
             clipboard: self.clipboard.clone(),
             cursor_visibility: self.cursor_visibility.clone(),
             cursor_style: self.cursor_style.clone(),
+            desired_cursor_style: self.desired_cursor_style.clone(),
+            cursor_style_in_flight: self.cursor_style_in_flight.clone(),
             cursor_window_id: self.cursor_window_id.clone(),
             idle_sleep: self.idle_sleep.clone(),
             native_menus: self.native_menus,
@@ -2404,10 +2494,14 @@ impl Platform for OhosPlatform {
                     native_module_name: Some(app.module_name().ok_or_else(|| {
                         anyhow::anyhow!("OHOS native module name is unavailable")
                     })?),
-                    width: (bounds.size.width.as_f32() * scale).max(1.0) as i32,
-                    height: (bounds.size.height.as_f32() * scale).max(1.0) as i32,
-                    x: (bounds.origin.x.as_f32() * scale) as i32,
-                    y: (bounds.origin.y.as_f32() * scale) as i32,
+                    size: Some(openharmony_ability::Size {
+                        width: (bounds.size.width.as_f32() * scale).max(1.0) as i32,
+                        height: (bounds.size.height.as_f32() * scale).max(1.0) as i32,
+                    }),
+                    position: Some(openharmony_ability::WindowPosition {
+                        x: (bounds.origin.x.as_f32() * scale) as i32,
+                        y: (bounds.origin.y.as_f32() * scale) as i32,
+                    }),
                     display_id,
                     independent: matches!(options.kind, gpui::WindowKind::Normal),
                     show: options.show,
@@ -2905,23 +2999,72 @@ impl Platform for OhosPlatform {
         };
         let window_id = self.cursor_window_id.get();
         let request = (window_id, style);
-        if self.cursor_style.get() == Some(request) {
+        let cache = self.cursor_style.get();
+        if !self.cursor_style_in_flight.get() && cache.applied == Some(request) {
             return;
         }
-        self.cursor_style.set(Some(request));
+        if !self.cursor_style_in_flight.get()
+            && try_set_pointer_style_sync(&self.window_index, window_id, style)
+        {
+            self.cursor_style.set(CursorStyleCache {
+                applied: Some(request),
+                epoch: cache.epoch,
+            });
+            self.desired_cursor_style.set(None);
+            return;
+        }
+        self.desired_cursor_style.set(Some(QueuedCursorStyle {
+            epoch: cache.epoch,
+            request,
+        }));
+        if self.cursor_style_in_flight.replace(true) {
+            return;
+        }
         let cursor_style = self.cursor_style.clone();
+        let desired_cursor_style = self.desired_cursor_style.clone();
+        let cursor_style_in_flight = self.cursor_style_in_flight.clone();
+        let window_index = self.window_index.clone();
+        struct InFlightGuard(Rc<Cell<bool>>);
+        impl Drop for InFlightGuard {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
         self.foreground_executor
             .spawn(async move {
-                let result = async {
-                    WindowClient::new(&app)?
-                        .set_cursor_icon(window_id, ohos_cursor_style(style))
-                        .await
-                }
-                .await;
-                if let Err(error) = result {
-                    warn!("Failed to set OHOS cursor style: {error}");
-                    if cursor_style.get() == Some(request) {
-                        cursor_style.set(None);
+                let _in_flight = InFlightGuard(cursor_style_in_flight);
+                while let Some(QueuedCursorStyle {
+                    epoch: req_epoch,
+                    request: next_request,
+                }) = desired_cursor_style.take()
+                {
+                    let current = cursor_style.get();
+                    if current.epoch == req_epoch
+                        && current.applied == Some(next_request)
+                        && desired_cursor_style.get().is_none()
+                    {
+                        continue;
+                    }
+                    let apply_epoch = current.epoch;
+                    let (req_window_id, req_style) = next_request;
+                    if try_set_pointer_style_sync(&window_index, req_window_id, req_style) {
+                        CursorStyleCache::finish_ok(&cursor_style, apply_epoch, next_request);
+                        continue;
+                    }
+                    let result = async {
+                        WindowClient::new(&app)?
+                            .set_cursor_icon(req_window_id, ohos_cursor_style(req_style))
+                            .await
+                    }
+                    .await;
+                    match result {
+                        Ok(()) => {
+                            CursorStyleCache::finish_ok(&cursor_style, apply_epoch, next_request)
+                        }
+                        Err(error) => {
+                            warn!("Failed to set OHOS cursor style: {error}");
+                            CursorStyleCache::finish_err(&cursor_style, apply_epoch);
+                        }
                     }
                 }
             })
@@ -2993,6 +3136,7 @@ impl Platform for OhosPlatform {
         };
         serde_json::json!({
             "platform": "OpenHarmony",
+            "api": super::features::ApiCapabilities::current(),
             "gpu": gpu,
             "sleeping": self.sleeping.get(),
             "hidden": self.was_hidden.get(),
@@ -3046,9 +3190,9 @@ mod tests {
     use openharmony_ability::{OpenHarmonyApp, PluginLifecycleEvent};
 
     use super::{
-        apply_menu_validation, scope_menu_items, AppControlBridgePlugin, MenuBridgePlugin,
-        MenuClickEvent, MenuItemData, MenuOpenEvent, SystemStateBridgePlugin,
-        SystemStateChangedEvent,
+        apply_menu_validation, scope_menu_items, AppControlBridgePlugin, CursorStyle,
+        CursorStyleCache, MenuBridgePlugin, MenuClickEvent, MenuItemData, MenuOpenEvent,
+        SystemStateBridgePlugin, SystemStateChangedEvent,
     };
 
     fn sample_item(id: &str, enabled: bool) -> MenuItemData {
@@ -3145,5 +3289,51 @@ mod tests {
         })
         .unwrap();
         bind();
+    }
+
+    #[test]
+    fn cursor_style_cache_ignores_late_completions_after_invalidation() {
+        let cache = std::cell::Cell::new(CursorStyleCache::default());
+        let apply_epoch = cache.get().epoch;
+        assert_eq!(apply_epoch, 0);
+
+        // Surface recreation or pointer hover re-entry invalidates the cache while
+        // an older async ArkTS cursor acknowledgement is still in flight.
+        CursorStyleCache::invalidate(&cache);
+        assert_eq!(
+            cache.get(),
+            CursorStyleCache {
+                applied: None,
+                epoch: 1,
+            }
+        );
+
+        // Late completion from epoch 0 must not repopulate epoch 1.
+        CursorStyleCache::finish_ok(&cache, apply_epoch, (0, CursorStyle::IBeam));
+        assert_eq!(
+            cache.get(),
+            CursorStyleCache {
+                applied: None,
+                epoch: 1,
+            }
+        );
+
+        // Completion from the current epoch records normally and clears on error.
+        CursorStyleCache::finish_ok(&cache, 1, (0, CursorStyle::IBeam));
+        assert_eq!(
+            cache.get(),
+            CursorStyleCache {
+                applied: Some((0, CursorStyle::IBeam)),
+                epoch: 1,
+            }
+        );
+        CursorStyleCache::finish_err(&cache, 1);
+        assert_eq!(
+            cache.get(),
+            CursorStyleCache {
+                applied: None,
+                epoch: 1,
+            }
+        );
     }
 }

@@ -18,7 +18,7 @@ log = "0.4"
 ohos-hilog-binding = { version = "0.2.6", features = ["log"] }
 napi-derive-ohos = "=1.2.0"
 napi-ohos = "=1.2.0"
-openharmony-ability = "1.0.0-beta.8"
+openharmony-ability = "1.0.0-beta.9"
 openharmony-ability-derive = "1.0.0-beta.7"
 openharmony-ability-plugin-permission = "1.0.0-beta.8"
 
@@ -27,7 +27,10 @@ default = ["api-26"]
 fast = ["gpui-ohos/fast"]
 native-vsync = ["gpui-ohos/native-vsync"]
 native-input = ["gpui-ohos/native-input"]
+api-20 = ["gpui-ohos/api-20"]
 api-19 = ["gpui-ohos/api-19"]
+api-23 = ["gpui-ohos/api-23"]
+ime-consume-key-events = ["gpui-ohos/ime-consume-key-events", "api-26"]
 api-26 = ["gpui-ohos/api-26"]
 
 [build-dependencies]

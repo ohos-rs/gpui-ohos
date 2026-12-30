@@ -30,9 +30,48 @@ mod ime_demo;
 thread_local! {
     #[allow(clippy::missing_const_for_thread_local, reason = "The initializer is const; OHOS std TLS expansion triggers this lint.")]
     static APPLICATION: RefCell<Option<ApplicationHandle>> = const { RefCell::new(None) };
+    static COUNT_PRESS: RefCell<Option<gpui::Subscription>> = const { RefCell::new(None) };
 }
 
 actions!(gpui_ohos_example, [CountMenuAction, UnavailableMenuAction]);
+
+const COUNT_SHORTCUT: &str = "ctrl-shift-m";
+
+// Resolve the binding against GPUI focus, while clicks still use CountMenuAction.
+#[napi_derive_ohos::napi]
+pub fn set_count_shortcut_pressed(pressed: bool) -> bool {
+    if !pressed {
+        COUNT_PRESS.take();
+        return false;
+    }
+    APPLICATION.with(|cell| {
+        let app = cell.borrow();
+        let Some(handle) = app.as_ref() else {
+            return false;
+        };
+        handle.update(|cx| {
+            let Some(window) = cx.active_window() else {
+                return false;
+            };
+            let key = gpui::Keystroke::parse(COUNT_SHORTCUT).expect("valid Count shortcut");
+            let handled = window
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(key.clone(), cx)
+                })
+                .unwrap_or(false);
+            if handled {
+                // A late post-IME callback can deliver the same chord again.
+                // Suppress only that binding in this window until key-up or blur.
+                COUNT_PRESS.set(Some(cx.intercept_keystrokes(move |event, target, cx| {
+                    if target.window_handle() == window && event.keystroke == key {
+                        cx.stop_propagation();
+                    }
+                })));
+            }
+            handled
+        })
+    })
+}
 
 const CHILD_WINDOW_LABELS: [&str; 3] = ["A", "B", "C"];
 
@@ -335,6 +374,7 @@ impl Render for CaptureDemo {
                     }))
             })
             .collect::<Vec<_>>();
+        let api = gpui_ohos::api_capabilities();
         let gpu_summary = window
             .gpu_specs()
             .map(|specs| {
@@ -381,6 +421,10 @@ impl Render for CaptureDemo {
                     .bg(rgb(if dark { 0x27272a } else { 0xf4f4f5 }))
                     .child(div().text_sm().child("Renderer: ohos-wgpu"))
                     .child(div().text_xs().child(format!("GPU: {gpu_summary}")))
+                    .child(div().text_xs().child(format!(
+                        "API tier: min={} runtime={} api23={} api26={}",
+                        api.minimum_api_level, api.api_level, api.api23, api.api26
+                    )))
                     .child(
                         div()
                             .flex()
@@ -842,6 +886,16 @@ impl Render for CaptureDemo {
 #[openharmony_ability_derive::ability]
 fn openharmony_app(app: OpenHarmonyApp) {
     ohos_hilog_binding::log::init_once(Config::default().with_max_level(LevelFilter::Info));
+    let api = gpui_ohos::api_capabilities();
+    log::info!(
+        "GPUI OHOS API capabilities: min={} runtime={} compiled_api23={} compiled_api26={} api23={} api26={}",
+        api.minimum_api_level,
+        api.api_level,
+        api.compiled_api23,
+        api.compiled_api26,
+        api.api23,
+        api.api26,
+    );
     app.register_plugin(PermissionBridgePlugin)
         .expect("failed to register permission plugin");
     let inner_app = app.clone();
@@ -909,9 +963,9 @@ fn openharmony_app(app: OpenHarmonyApp) {
             cx.refresh_windows();
         });
         cx.bind_keys([
-            KeyBinding::new("ctrl-shift-m", CountMenuAction, None),
+            KeyBinding::new(COUNT_SHORTCUT, CountMenuAction, None),
             KeyBinding::new(
-                "ctrl-shift-m",
+                COUNT_SHORTCUT,
                 ime_demo::CountFocusedMenuChord,
                 Some("ImeDemo"),
             ),

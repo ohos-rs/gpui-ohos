@@ -53,8 +53,31 @@ Both Vulkan and OpenGL ES backends are compiled into `wgpu` by default; `wgpu` s
 | `audio` | Opt-in owned-file audio playback (`NativeAudioService` / `AudioBridgePlugin`). |
 | `grid` | Experimental fixed-cell terminal shaping (`FontCatalog::layout_grid`). |
 | `native-input` | Opt-in native pointer coordinates (`NativePointerPosition`) and wheel metadata (`NativeScrollDelta`). |
-| `api-19` | Enable API-19 CapsLock / NumLock / ScrollLock state snapshots on keyboard events. |
-| `api-26` | Enable `api-19` and configure native hardware-key consumption before IME attachment (API 26+). |
+| `api-20` | Explicit alias for the default API 20 (`HarmonyOS 6.0.0(20)`) baseline (`MIN_API = 20`), including API 19 keyboard lock snapshots, API 20 multi-display geometry, synchronous usable display area, and global pointer location. |
+| `api-19` | Backwards-compatible alias for `api-20`. |
+| `api-23` | Implies `api-20` (`MIN_API = 23`, `HarmonyOS 6.1.0(23)`). Enables native API 22/23 bindings including synchronous pointer style (`OH_Input_SetPointerStyle`) and visibility (`OH_Input_SetPointerVisible`) fast paths, ArkUI axis availability, and API 23 accessibility bindings. |
+| `api-26` | Implies `api-23` (`MIN_API = 26`, `HarmonyOS 26.0.0`). Enables API 24 accessibility `componentIdentifier` export and configures IME key delivery before attachment. |
+| `ime-consume-key-events` | Implies `api-26`. Advertises editor-side handling of hardware keys to the IME (`OH_TextConfig_SetConsumeKeyEvents`). Leave this off for normal text input. Some IMEs suppress both the hardware Enter event and the confirm callback when enabled. |
+
+### OpenHarmony API tiers and runtime capabilities
+
+`gpui-ohos` defaults to an **API 20 (`HarmonyOS 6.0.0(20)`)** baseline and
+exposes a cumulative Cargo feature ladder (`api-20` -> `api-23` -> `api-26`,
+with `api-19` retained as an alias for `api-20`). Because OpenHarmony's `musl`
+dynamic loader resolves undefined symbols eagerly on `dlopen`, set your HAP's
+`compatibleSdkVersion` in `build-profile.json5` to match the compiled tier:
+
+| Cargo feature tier | `MIN_API` | HarmonyOS `compatibleSdkVersion` |
+| --- | --- | --- |
+| default / `api-20` (or `api-19`) | `20` | `"6.0.0(20)"` |
+| `api-23` | `23` | `"6.1.0(23)"` |
+| `api-26` | `26` | `"26.0.0"` |
+
+At runtime, compiled enhancements are intersected with `OH_GetSdkApiVersion()`
+and fall back cleanly where needed. Inspect the compiled floor and effective
+runtime capabilities with `gpui_ohos::MIN_API`, `gpui_ohos::ApiCapabilities`,
+and `gpui_ohos::api_capabilities()` (also surfaced under `"api"` in
+`Platform::debug_state()`).
 
 ### Optional NativeVSync delivery
 
