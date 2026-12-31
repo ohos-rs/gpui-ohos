@@ -4,6 +4,7 @@ import { LazyPlugin, NativeAbility, registerWindowKeyPreImeInterceptor } from "@
 import { AppControlPlugin } from "@ohos-rs/ability-plugin-app-control";
 import { ClipboardPlugin } from "@ohos-rs/ability-plugin-clipboard";
 import { FilesPlugin } from "@ohos-rs/ability-plugin-files";
+import { HmsFilesProvider } from "@ohos-rs/ability-plugin-files-hms";
 import { AcceleratorMatcher, MenuPlugin } from "@ohos-rs/ability-plugin-menu";
 import { NotificationPlugin } from "@ohos-rs/ability-plugin-notification";
 import { PermissionPlugin } from "@ohos-rs/ability-plugin-permission";
@@ -18,7 +19,7 @@ export default class EntryAbility extends NativeAbility {
   public bridgePlugins = [
     new LazyPlugin(() => new AppControlPlugin()),
     new LazyPlugin(() => new ClipboardPlugin()),
-    new LazyPlugin(() => new FilesPlugin()),
+    new LazyPlugin(() => new FilesPlugin(new HmsFilesProvider())),
     new LazyPlugin(() => new MenuPlugin()),
     // Keep the response scheme aligned with OhosPlatform.queue_notification_uri.
     new LazyPlugin(() => new NotificationPlugin({ scheme: "gpui-notification" })),

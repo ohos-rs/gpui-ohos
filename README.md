@@ -30,6 +30,12 @@ let platform = gpui_ohos::try_current_platform(
 
 Configure the Ability and its ArkTS plugins as shown in the
 [example entry Ability](./example/ohos/entry/src/main/ets/entryability/EntryAbility.ets).
+Use `openharmony-ability` `1.0.0-beta.11` with the ArkTS Ability and base HARs
+in the [sample manifest](./example/ohos/entry/oh-package.json5). The HarmonyOS
+example adds `@ohos-rs/ability-plugin-files-hms` `1.0.0-beta.12` for trash and
+file icons. For OpenHarmony, omit that HAR and its import. Use `new FilesPlugin()`
+for standard file operations or pass a custom `FilesPlatformProvider`.
+
 To load bundled HAP `resources/rawfile` assets or fonts without intermediate FFI
 buffer copies, register `ResourcePlugin` on the ArkTS Ability and attach
 `RawFileAssets`:
